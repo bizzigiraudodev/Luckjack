@@ -6,9 +6,10 @@ import { toon, inked, inkedInstanced, addOutline, INK } from './toon.js';
 export const SURF = { GRASS: 0, GRAVEL: 1, TARMAC: 2 };
 export const SURFACES = [
   // mu: agarre pico · peakSlip/peakAngle: dónde llega al pico · slide: agarre que queda deslizando
-  { name: 'Pasto', mu: 0.72, peakSlip: 0.16, peakAngle: 0.17, slide: 0.62, fall: 0.55, roll: 140, dust: [0.52, 0.66, 0.32] },
-  { name: 'Ripio', mu: 0.9, peakSlip: 0.14, peakAngle: 0.15, slide: 0.74, fall: 0.5, roll: 70, dust: [0.86, 0.73, 0.52] },
-  { name: 'Asfalto', mu: 1.12, peakSlip: 0.1, peakAngle: 0.11, slide: 0.72, fall: 0.85, roll: 18, dust: [0.96, 0.96, 0.98] },
+  // ripio: pico bajo pero el agarre casi no cae al deslizar → derrapes largos y controlables
+  { name: 'Pasto', mu: 0.7, peakSlip: 0.17, peakAngle: 0.18, slide: 0.72, fall: 0.4, roll: 140, dust: [0.52, 0.66, 0.32] },
+  { name: 'Ripio', mu: 0.86, peakSlip: 0.16, peakAngle: 0.17, slide: 0.86, fall: 0.3, roll: 70, dust: [0.86, 0.73, 0.52] },
+  { name: 'Asfalto', mu: 1.12, peakSlip: 0.1, peakAngle: 0.11, slide: 0.74, fall: 0.8, roll: 18, dust: [0.96, 0.96, 0.98] },
 ];
 
 // ---------------------------------------------------------------- utilidades

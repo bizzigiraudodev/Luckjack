@@ -77,6 +77,7 @@
         <div class="opt"><span>Ayudas</span><div class="seg" data-opt="assist"><button data-v="simcade">Simcade</button><button data-v="sim">Simulación</button></div></div>
       </div>
       <button id="play" class="cta">CORRER TRAMO</button>
+      <button id="open-tune" class="ghost wide">Taller de manejo</button>
       <details class="help">
         <summary>Controles</summary>
         <div class="keys">
@@ -97,8 +98,29 @@
     <div class="sheet small">
       <div class="title">PAUSA</div>
       <button id="resume" class="cta">SEGUIR</button>
+      <button id="pause-tune" class="ghost wide">Taller de manejo</button>
       <button id="restart" class="ghost wide">Reiniciar tramo</button>
       <button id="tomenu" class="ghost wide">Menú</button>
+    </div>
+  </div>
+
+  <div id="tune" class="overlay hidden">
+    <div class="sheet tune-sheet">
+      <div class="tune-head">
+        <div><div class="ev-label">Taller</div><div class="title">Manejo</div></div>
+        <button id="tune-close" class="cta small-cta">LISTO</button>
+      </div>
+      <div class="tune-presets">
+        <button class="ghost" data-preset="simcade">Ayudas simcade</button>
+        <button class="ghost" data-preset="sim">Sin ayudas</button>
+        <button class="ghost" id="tune-reset">Restablecer todo</button>
+      </div>
+      <div id="tune-list" class="tune-list"></div>
+      <div class="tune-code">
+        <div class="ev-label">Código de ajuste</div>
+        <div class="code-row"><input id="tune-code" type="text" spellcheck="false" autocomplete="off" aria-label="Código de ajuste" /><button id="tune-copy" class="ghost">Copiar</button><button id="tune-load" class="ghost">Cargar</button></div>
+        <div id="tune-msg" class="tune-msg">Copiá el código y mandámelo para dejar tu ajuste como el de fábrica.</div>
+      </div>
     </div>
   </div>
 

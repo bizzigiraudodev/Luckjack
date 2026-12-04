@@ -6,6 +6,7 @@ export class Input {
     this.steer = 0; this.throttle = 0; this.brake = 0; this.handbrake = 0;
     this.handlers = {};
     this.usingGamepad = false;
+    this.steerSpeed = 3.6; // velocidad de giro del volante con teclado/táctil (1/s)
 
     const block = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
     window.addEventListener('keydown', (e) => {
@@ -97,7 +98,7 @@ export class Input {
     if (analog) this.steer = target;
     else {
       // rampa: más rápido al volver al centro, como un volante
-      const rate = target === 0 || Math.sign(target) !== Math.sign(this.steer) ? 7 : 3.6;
+      const rate = (target === 0 || Math.sign(target) !== Math.sign(this.steer) ? 1.9 : 1) * this.steerSpeed;
       const d = target - this.steer;
       this.steer += Math.sign(d) * Math.min(Math.abs(d), rate * dt);
     }

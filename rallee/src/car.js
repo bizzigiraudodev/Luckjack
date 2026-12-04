@@ -15,7 +15,7 @@ const _qi = new THREE.Quaternion(), _dq = new THREE.Quaternion();
 const _s = {};
 
 export const CAR_DEFAULTS = {
-  mass: 1230,
+  mass: 1280,
   inertia: [1650, 1500, 480], // pitch(X), yaw(Y), roll(Z) — locales
   wheelRadius: 0.34,
   restLength: 0.32,
@@ -27,16 +27,22 @@ export const CAR_DEFAULTS = {
   gears: [3.1, 2.15, 1.62, 1.28, 1.05, 0.88],
   reverseRatio: 3.2,
   finalDrive: 4.3,
-  frontSplit: 0.42, // tracción integral 42/58
+  frontSplit: 0.38, // tracción integral 38/62 (rota con el acelerador)
   lsdFront: 16, lsdRear: 22, lsdCenter: 20, // bloqueo de diferenciales (1/s)
   abs: true,
-  assist: 1, // 0 = simulación pura, 1 = simcade
-  brakeFront: 2300,
-  brakeRear: 1500,
-  handbrake: 4200,
+  assist: 0.6, // control de estabilidad (0 = nada)
+  brakeTotal: 3900,
+  brakeBias: 0.6, // reparto adelante
+  handbrake: 4600,
   dragC: 0.62,
   maxSteerLow: 0.6,
-  maxSteerHigh: 0.16,
+  maxSteerHigh: 0.17,
+  countersteer: 0.8, // contravolante asistido: alinea las ruedas con la dirección de deslizamiento
+  tcs: false,
+  grip: 1, // multiplicador de agarre general
+  rearGrip: 1, // agarre del eje trasero relativo al delantero
+  power: 1.05,
+  anchorY: 0, // + = centro de gravedad más bajo respecto de las ruedas
 };
 
 export class Car {
@@ -87,6 +93,7 @@ export class Car {
     this.ang.set(0, 0, 0);
     for (const w of this.wheels) { w.w = 0; w.comp = w.prevComp = 0.09; }
     this.gear = 1; this.rpm = 900; this.shiftTimer = 0;
+    this.speed = 0; this.fwdSpeed = 0; this.steer = 0; this.limiterTime = 0; this.reverseHold = 0;
   }
 
   // ------------------------------------------------------------ física
@@ -99,7 +106,14 @@ export class Car {
 
     // dirección: menos ángulo a alta velocidad (ayuda simcade)
     const maxSteer = THREE.MathUtils.lerp(p.maxSteerLow, p.maxSteerHigh, clamp(this.speed / 38, 0, 1));
-    this.steer = input.steer * maxSteer;
+    let st = input.steer * maxSteer;
+    // contravolante asistido: el volante se mide respecto de hacia dónde va el auto, no hacia dónde apunta
+    if (p.countersteer > 0 && this.fwdSpeed > 2) {
+      _right.set(-1, 0, 0).applyQuaternion(this.q);
+      const beta = Math.atan2(this.vel.dot(_right), this.fwdSpeed); // + = el auto se desliza hacia su derecha
+      st += clamp(beta, -0.7, 0.7) * p.countersteer * clamp((this.fwdSpeed - 2) / 6, 0, 1);
+    }
+    this.steer = clamp(st, -p.maxSteerLow, p.maxSteerLow);
 
     // marcha atrás: mantener freno parado
     let thr = locked ? 0 : input.throttle, brk = locked ? 0 : input.brake;
@@ -181,7 +195,13 @@ export class Car {
     }
     targetRpm = Math.max(900, targetRpm);
     this.rpm += (targetRpm - this.rpm) * Math.min(1, h * 30);
-    let engT = this._engineTorque(this.rpm) * this.throttle;
+    let engT = this._engineTorque(this.rpm) * this.throttle * p.power;
+    if (p.tcs && this.throttle > 0) {
+      // control de tracción: corta potencia si las ruedas patinan más del 15 %
+      const vlong = Math.max(Math.abs(this.vel.dot(_fwd)), 3);
+      const slip = (Math.abs(avgW) * R - vlong) / vlong;
+      if (slip > 0.15) engT *= Math.max(0.25, 1 - (slip - 0.15) * 4);
+    }
     if (this.rpm > 7600) engT = 0; // corte de inyección
     if (this.shiftTimer > 0) engT = 0;
     let totalDrive = engT * ratio * 0.88;
@@ -194,6 +214,7 @@ export class Car {
     // ---- pasada 1: rayos de suspensión
     let grounded = 0;
     for (const w of this.wheels) {
+      w.anchor.y = p.anchorY;
       _a.copy(w.anchor).applyQuaternion(this.q).add(this.pos);
       world.sample(_a.x, _a.z, _s);
       w.surf = _s.surf;
@@ -218,7 +239,8 @@ export class Car {
     for (let i = 0; i < 4; i++) {
       const w = this.wheels[i];
       const drive = w.front ? driveF : driveR;
-      let brakeT = (w.front ? p.brakeFront : p.brakeRear) * this.brake;
+      const brakeAxle = w.front ? p.brakeTotal * p.brakeBias / 2 : p.brakeTotal * (1 - p.brakeBias) / 2;
+      let brakeT = brakeAxle * this.brake;
       if (!w.front) brakeT += p.handbrake * this.handbrake;
 
       if (!w.contact) {
@@ -256,7 +278,7 @@ export class Car {
       if (sMag > 1e-5) {
         f = sMag <= 1 ? sMag * (2 - sMag) : Math.max(S.slide, 1 - (sMag - 1) * S.fall);
       }
-      const Fmax = S.mu * Fs;
+      const Fmax = S.mu * Fs * p.grip * (w.front ? 1 : p.rearGrip);
       let Fx = 0, Fy = 0;
       if (sMag > 1e-5) {
         Fx = (Fmax * f * sx) / sMag;
@@ -275,7 +297,7 @@ export class Car {
 
       // dinámica de la rueda
       w.w += ((drive - Fx * R) / p.wheelInertia) * h;
-      const pedal = (w.front ? p.brakeFront : p.brakeRear) * this.brake;
+      const pedal = brakeAxle * this.brake;
       if (p.abs && pedal > 0 && !(this.handbrake > 0 && !w.front) && Math.abs(vL) > 2) {
         // no dejar que la rueda gire más lento que el pico de agarre
         const minW = (vL * (1 - S.peakSlip * 1.1)) / R;
@@ -298,7 +320,8 @@ export class Car {
     couple(W[0], W[1], p.lsdFront);
     couple(W[2], W[3], p.lsdRear);
     const fAvg = (W[0].w + W[1].w) / 2, rAvg = (W[2].w + W[3].w) / 2;
-    const dc = (fAvg - rAvg) * Math.min(0.5, p.lsdCenter * h);
+    // freno de mano hidráulico de rally: desacopla el diferencial central para que bloquee solo atrás
+    const dc = this.handbrake > 0.1 ? 0 : (fAvg - rAvg) * Math.min(0.5, p.lsdCenter * h);
     W[0].w -= dc; W[1].w -= dc; W[2].w += dc; W[3].w += dc;
 
     // ayuda de estabilidad (simcade): deja derrapar, pero evita el trompo
@@ -311,7 +334,9 @@ export class Car {
       const yawRate = this.ang.dot(_up);
       const fade = Math.min(1, (sp - 4) / 8);
       // amortiguación de guiñada leve
-      let ty = -yawRate * 900 * p.assist * fade;
+      // solo actúa cuando la deriva ya es grande y sigue creciendo: no frena la entrada en derrape
+      const growing = Math.sign(yawRate) === -Math.sign(beta) ? 1 : 0;
+      let ty = -yawRate * 900 * p.assist * fade * growing * clamp((Math.abs(beta) - 0.3) / 0.3, 0, 1);
       // si la deriva pasa ~32° gira la trompa hacia donde va el auto
       const over = Math.abs(beta) - 0.55;
       if (over > 0 && vl > 0) ty -= Math.sign(beta) * over * 16000 * p.assist * fade; // deriva a la derecha → girar a la derecha (guiñada negativa)

@@ -5,6 +5,7 @@ import { Input } from './input.js';
 import { Dust } from './effects.js';
 import { CarAudio } from './audio.js';
 import { buildPacenotes, noteIcon, CoDriver } from './pacenotes.js';
+import { Tuning, TUNE } from './tuning.js';
 
 // ------------------------------------------------------------ escena
 const canvas = document.getElementById('game');
@@ -33,6 +34,7 @@ const input = new Input();
 const dust = new Dust(scene);
 const audio = new CarAudio();
 const codriver = new CoDriver();
+const tuning = new Tuning(car, input);
 
 // ------------------------------------------------------------ tramo
 const M = world.track.count;
@@ -80,8 +82,6 @@ function resetToTrack() {
 
 function applyOpts() {
   car.manual = opts.gearbox === 'manual';
-  car.p.assist = opts.assist === 'sim' ? 0.25 : 1;
-  car.p.abs = opts.assist !== 'sim';
   codriver.enabled = opts.codriver === 'voice';
   document.body.classList.toggle('manual', car.manual);
   for (const seg of document.querySelectorAll('.seg')) {
@@ -146,10 +146,76 @@ function refreshMenu() {
 refreshMenu();
 
 for (const seg of document.querySelectorAll('.seg')) {
-  for (const b of seg.children) b.addEventListener('click', () => { opts[seg.dataset.opt] = b.dataset.v; applyOpts(); });
+  for (const b of seg.children) b.addEventListener('click', () => {
+    opts[seg.dataset.opt] = b.dataset.v;
+    if (seg.dataset.opt === 'assist') { tuning.preset(b.dataset.v); renderTune(); }
+    applyOpts();
+  });
 }
 applyOpts();
 $('play').addEventListener('click', startStage);
+
+// ------------------------------------------------------------ taller de manejo
+let tuneFrom = 'menu';
+function renderTune() {
+  let html = '', group = '';
+  for (const t of TUNE) {
+    if (t.group !== group) { group = t.group; html += `<div class="tune-group">${group}</div>`; }
+    const v = tuning.values[t.key];
+    if (t.type === 'bool') {
+      html += `<div class="tune-row bool"><label id="lb-${t.key}">${t.label}</label><button class="toggle" role="switch" aria-labelledby="lb-${t.key}" aria-checked="${!!v}" data-key="${t.key}"></button></div>`;
+    } else {
+      html += `<div class="tune-row"><label for="tn-${t.key}">${t.label}</label><span class="val" id="tv-${t.key}">${t.fmt(v)}</span>` +
+        `<input type="range" id="tn-${t.key}" data-key="${t.key}" min="${t.min}" max="${t.max}" step="${t.step}" value="${v}">` +
+        (t.hint ? `<div class="hint">${t.hint}</div>` : '') + '</div>';
+    }
+  }
+  $('tune-list').innerHTML = html;
+  $('tune-code').value = tuning.exportCode();
+  // reflejar ayudas en el selector del menú
+  const v = tuning.values;
+  opts.assist = v.countersteer === 0 && v.assist === 0 ? 'sim' : 'simcade';
+  applyOpts();
+}
+$('tune-list').addEventListener('input', (e) => {
+  const el = e.target, key = el.dataset?.key;
+  if (!key || el.type !== 'range') return;
+  const t = TUNE.find((x) => x.key === key), v = parseFloat(el.value);
+  tuning.set(key, v); tuning.save();
+  $('tv-' + key).textContent = t.fmt(v);
+  $('tune-code').value = tuning.exportCode();
+});
+$('tune-list').addEventListener('click', (e) => {
+  const el = e.target.closest('.toggle');
+  if (!el) return;
+  const v = el.getAttribute('aria-checked') !== 'true';
+  tuning.set(el.dataset.key, v); tuning.save();
+  el.setAttribute('aria-checked', String(v));
+  $('tune-code').value = tuning.exportCode();
+});
+for (const b of document.querySelectorAll('[data-preset]')) b.addEventListener('click', () => { tuning.preset(b.dataset.preset); renderTune(); tuneMsg('Ayudas aplicadas', 'ok'); });
+$('tune-reset').addEventListener('click', () => { tuning.reset(); renderTune(); tuneMsg('Valores de fábrica restablecidos', 'ok'); });
+$('tune-copy').addEventListener('click', async () => {
+  const code = tuning.exportCode();
+  $('tune-code').value = code;
+  try { await navigator.clipboard.writeText(code); tuneMsg('Código copiado', 'ok'); }
+  catch { $('tune-code').select(); tuneMsg('Seleccioná el código y copialo a mano', ''); }
+});
+$('tune-load').addEventListener('click', () => {
+  if (tuning.importCode($('tune-code').value)) { renderTune(); tuneMsg('Ajuste cargado', 'ok'); }
+  else tuneMsg('Ese código no es válido (tiene que empezar con RLY1:)', 'err');
+});
+function tuneMsg(text, cls) { const m = $('tune-msg'); m.textContent = text; m.className = 'tune-msg ' + cls; }
+function openTune(from) {
+  tuneFrom = from;
+  renderTune();
+  $(from).classList.add('hidden');
+  $('tune').classList.remove('hidden');
+}
+$('open-tune').addEventListener('click', () => openTune('menu'));
+$('pause-tune').addEventListener('click', () => openTune('pause'));
+$('tune-close').addEventListener('click', () => { $('tune').classList.add('hidden'); $(tuneFrom).classList.remove('hidden'); });
+renderTune();
 $('again').addEventListener('click', startStage);
 $('resume').addEventListener('click', () => togglePause(false));
 $('restart').addEventListener('click', startStage);
@@ -495,4 +561,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // acceso para pruebas automáticas
-window.__rallee = { car, world, race, input, notes, startStage, quality, renderer, codriver, step: (dt) => { input.update(dt); car.update(dt, input, world, race.state === 'countdown'); updateRace(dt); } };
+window.__rallee = { tuning, car, world, race, input, notes, startStage, quality, renderer, codriver, step: (dt) => { input.update(dt); car.update(dt, input, world, race.state === 'countdown'); updateRace(dt); } };
