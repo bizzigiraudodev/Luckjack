@@ -9,9 +9,10 @@ const DIST_STEPS = [30, 50, 70, 100, 150, 200, 250, 300, 400, 500];
  * @param track  { points, tangents, surf, count }
  * @param start  índice de largada
  * @param length cantidad de muestras (≈ metros) hasta la meta
+ * @param world  (opcional) para decidir si cada curva se puede cortar
  * @returns {{ notes: Note[], curvature: Float32Array }}
  */
-export function buildPacenotes(track, start, length) {
+export function buildPacenotes(track, start, length, world = null, cutMap = null) {
   const { points: P, tangents: T, surf, count: M } = track;
   const at = (j) => (start + j + M * 4) % M;
 
@@ -46,12 +47,12 @@ export function buildPacenotes(track, start, length) {
 
   const events = [];
   for (const c of corners) {
-    let angle = 0, kmax = 0, kFirst = 0, kLast = 0;
+    let angle = 0, kmax = 0, kFirst = 0, kLast = 0, apex = c.start;
     const len = c.end - c.start + 1;
     for (let j = c.start; j <= c.end; j++) {
       const a = Math.abs(kap[j]);
       angle += kap[j];
-      kmax = Math.max(kmax, a);
+      if (a > kmax) { kmax = a; apex = j; }
       if (j < c.start + len / 3) kFirst = Math.max(kFirst, a);
       if (j > c.end - len / 3) kLast = Math.max(kLast, a);
     }
@@ -71,8 +72,8 @@ export function buildPacenotes(track, start, length) {
       if (kLast > kFirst * 1.45) mods.push('cierra');
       else if (kFirst > kLast * 1.45) mods.push('abre');
     }
-    if (sev !== 'H' && sev <= 2 && Math.abs(angle) > 1.6) mods.push('no cortar');
-    events.push({ kind: 'corner', at: c.start, end: c.end, dir: c.sign > 0 ? 'L' : 'R', sev, mods, minR, angle });
+    const cut = cutMap?.has(c.start) ? cutMap.get(c.start) : canCut(world, P, T, at, apex, c.sign, sev, angle);
+    events.push({ kind: 'corner', at: c.start, end: c.end, apex, dir: c.sign > 0 ? 'L' : 'R', side: c.sign, sev, mods, minR, angle, cut });
   }
 
   // ---- crestas y saltos (convexidad del perfil de la ruta)
@@ -119,12 +120,36 @@ export function buildPacenotes(track, start, length) {
   return { notes, curvature: kap };
 }
 
+/**
+ * ¿Se puede cortar la curva? Mira la cuerda interna alrededor del vértice:
+ * árboles o piedras cerca, zanja/talud fuerte, o curva cerrada y larga → no cortar.
+ */
+function canCut(world, P, T, at, apex, side, sev, angle) {
+  if (sev !== 'H' && sev <= 2 && Math.abs(angle) > 1.6) return false;
+  if (sev === 'H') return false;
+  if (!world) return true;
+  const hw = world.halfW;
+  let blocked = 0, steep = 0, n = 0;
+  for (let dj = -10; dj <= 10; dj += 5) {
+    const i = at(apex + dj), p = P[i], t = T[i];
+    const lx = t.z * side, lz = -t.x * side; // hacia adentro de la curva
+    for (const off of [hw + 2, hw + 5, hw + 8]) {
+      const x = p.x + lx * off, z = p.z + lz * off;
+      for (const tr of world.treesNear(x, z)) if (Math.hypot(tr.x - x, tr.z - z) < tr.r + 1.6) blocked++;
+    }
+    const dh = world.heightAt(p.x + lx * (hw + 5), p.z + lz * (hw + 5)) - p.y;
+    if (Math.abs(dh) > 0.9) steep++;
+    n++;
+  }
+  return blocked === 0 && steep < 2;
+}
+
 function labelOf(n) {
   switch (n.kind) {
-    case 'corner': return { big: n.sev === 'H' ? 'H' : String(n.sev), small: n.mods.join(' · ') };
+    case 'corner': return { big: n.sev === 'H' ? 'H' : String(n.sev), small: n.mods.join(' · '), cut: n.cut };
     case 'crest': return { big: 'CRESTA', small: '' };
     case 'jump': return { big: 'SALTO', small: 'ojo' };
-    case 'surface': return { big: n.to === 2 ? 'ASFALTO' : 'RIPIO', small: 'cambio' };
+    case 'surface': return { big: n.to === 2 ? 'ASFALTO' : n.to === 3 ? 'TIERRA' : 'RIPIO', small: 'cambio' };
     case 'finish': return { big: 'META', small: '' };
   }
   return { big: '', small: '' };
@@ -138,11 +163,12 @@ function speakOf(n) {
       const d = n.dir === 'L' ? 'izquierda' : 'derecha';
       s += n.sev === 'H' ? `horquilla ${d}` : `${d} ${SEV_WORD[n.sev]}`;
       if (n.mods.length) s += ' ' + n.mods.join(', ');
+      s += n.cut ? ', corta' : ', no cortar';
       break;
     }
     case 'crest': s += 'cresta'; break;
     case 'jump': s += 'salto, ojo'; break;
-    case 'surface': s += n.to === 2 ? 'pasa a asfalto' : 'pasa a ripio'; break;
+    case 'surface': s += n.to === 2 ? 'pasa a asfalto' : n.to === 3 ? 'pasa a tierra' : 'pasa a ripio'; break;
     case 'finish': s += 'a fondo hasta meta'; break;
   }
   if (n.link === 'y') s += ' y';

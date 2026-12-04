@@ -17,7 +17,7 @@
     <section class="stage-box">
       <div class="stage-name"><span id="stage-name">Sierra Alta</span><span class="stage-km" id="stage-km"></span></div>
       <div id="time" class="time">0:00.000</div>
-      <div class="stage-sub"><span id="delta" class="delta"></span><span id="best" class="best"></span></div>
+      <div class="stage-sub"><span id="delta" class="delta"></span><span id="pen" class="pen"></span><span id="best" class="best"></span></div>
     </section>
 
     <section id="notes" class="notes" aria-live="polite"></section>
@@ -67,11 +67,15 @@
         <div class="ev-label">Tramo</div>
         <div class="ev-name" id="menu-stage">Sierra Alta</div>
         <div class="ev-meta" id="menu-meta"></div>
+        <div class="mixbar" id="menu-mix"></div>
+        <button id="open-surf" class="ghost slim">Superficies del tramo</button>
         <div class="ev-best" id="menu-best"></div>
       </div>
       </div>
       <div class="col-b">
       <div class="opts">
+        <div class="opt"><span>Auto</span><div class="seg" data-opt="car"><button data-v="fwd">FWD</button><button data-v="rwd">RWD</button><button data-v="awd">AWD</button></div></div>
+        <div class="car-info" id="car-info"></div>
         <div class="opt"><span>Caja</span><div class="seg" data-opt="gearbox"><button data-v="auto">Automática</button><button data-v="manual">Manual</button></div></div>
         <div class="opt"><span>Copiloto</span><div class="seg" data-opt="codriver"><button data-v="voice">Voz + notas</button><button data-v="visual">Solo notas</button></div></div>
         <div class="opt"><span>Ayudas</span><div class="seg" data-opt="assist"><button data-v="simcade">Simcade</button><button data-v="sim">Simulación</button></div></div>
@@ -107,7 +111,7 @@
   <div id="tune" class="overlay hidden">
     <div class="sheet tune-sheet">
       <div class="tune-head">
-        <div><div class="ev-label">Taller</div><div class="title">Manejo</div></div>
+        <div><div class="ev-label">Taller · <span id="tune-car"></span></div><div class="title">Manejo</div></div>
         <button id="tune-close" class="cta small-cta">LISTO</button>
       </div>
       <div class="tune-presets">
@@ -124,13 +128,35 @@
     </div>
   </div>
 
+  <div id="surface" class="overlay hidden">
+    <div class="sheet small surf-sheet">
+      <div class="ev-label">Tramo</div>
+      <div class="title">Superficies</div>
+      <div class="mixbar big" id="surf-bar"></div>
+      <div id="surf-list" class="surf-list">
+        <div class="tune-row"><label for="sf-gravel">Ripio <small>suelto, derrapes largos</small></label><span class="val" id="sv-gravel"></span><input type="range" id="sf-gravel" data-key="gravel" min="0" max="100" step="5"></div>
+        <div class="tune-row"><label for="sf-dirt">Tierra <small>blanda, poco agarre</small></label><span class="val" id="sv-dirt"></span><input type="range" id="sf-dirt" data-key="dirt" min="0" max="100" step="5"></div>
+        <div class="tune-row"><label for="sf-tarmac">Asfalto <small>mucho agarre</small></label><span class="val" id="sv-tarmac"></span><input type="range" id="sf-tarmac" data-key="tarmac" min="0" max="100" step="5"></div>
+      </div>
+      <div class="tune-presets">
+        <button class="ghost" data-mix="100,0,0">Todo ripio</button>
+        <button class="ghost" data-mix="0,100,0">Todo tierra</button>
+        <button class="ghost" data-mix="0,0,100">Todo asfalto</button>
+        <button class="ghost" data-mix="55,15,30">Mixto</button>
+      </div>
+      <button id="surf-close" class="cta">LISTO</button>
+    </div>
+  </div>
+
   <div id="results" class="overlay hidden">
     <div class="sheet">
       <div class="ev-label">Tramo completado</div>
       <div class="title" id="res-stage">Sierra Alta</div>
       <div class="res-time" id="res-time">0:00.000</div>
       <div class="res-badge" id="res-badge"></div>
+      <div class="res-car" id="res-car"></div>
       <table class="splits"><thead><tr><th>Parcial</th><th>Tiempo</th><th>Récord</th><th>Dif.</th></tr></thead><tbody id="res-splits"></tbody></table>
+      <div class="res-pen" id="res-pen"></div>
       <div class="res-row"><button id="again" class="cta">REPETIR</button><button id="res-menu" class="ghost">Menú</button></div>
     </div>
   </div>

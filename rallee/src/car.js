@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { inked, toon, addOutline } from './toon.js';
 import { SURFACES } from './world.js';
+import { CAR_MODELS } from './cars.js';
 
 const G = 9.81;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -46,23 +47,12 @@ export const CAR_DEFAULTS = {
 };
 
 export class Car {
-  constructor(scene, opts = {}) {
-    this.p = { ...CAR_DEFAULTS, ...opts };
-    const p = this.p;
-    this.mass = p.mass;
-    this.invI = new THREE.Vector3(1 / p.inertia[0], 1 / p.inertia[1], 1 / p.inertia[2]);
+  constructor(scene, model = CAR_MODELS.awd) {
+    this.scene = scene;
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.q = new THREE.Quaternion();
     this.ang = new THREE.Vector3();
-
-    const mk = (x, z, front) => ({
-      anchor: new THREE.Vector3(x, 0, z), front, left: x > 0,
-      comp: 0, prevComp: 0, w: 0, spin: 0, contact: false, load: 0,
-      slipLong: 0, slipLat: 0, slipVel: 0, surf: 1, contactPoint: new THREE.Vector3(),
-    });
-    this.wheels = [mk(0.82, 1.27, true), mk(-0.82, 1.27, true), mk(0.82, -1.2, false), mk(-0.82, -1.2, false)];
-
     this.steer = 0;
     this.manual = false;
     this.gear = 1;
@@ -76,14 +66,30 @@ export class Car {
     this.fwdSpeed = 0;
     this.grounded = 0;
     this.impact = 0; // golpe del último frame (para sonido/cámara)
-    this.bodyPoints = [
-      [0.86, -0.28, 2.0], [-0.86, -0.28, 2.0], [0.86, -0.28, -2.0], [-0.86, -0.28, -2.0],
-      [0.7, 0.88, 0.9], [-0.7, 0.88, 0.9], [0.7, 0.88, -0.9], [-0.7, 0.88, -0.9],
-      [0.9, 0.3, 0], [-0.9, 0.3, 0],
-    ].map((a) => new THREE.Vector3(...a));
+    this.setModel(model);
+  }
 
+  /** Cambia de auto: parámetros, geometría de ruedas, puntos de choque y carrocería. */
+  setModel(model) {
+    this.model = model;
+    this.p = { ...CAR_DEFAULTS, ...model.params };
+    const p = this.p;
+    this.mass = p.mass;
+    this.invI = new THREE.Vector3(1 / p.inertia[0], 1 / p.inertia[1], 1 / p.inertia[2]);
+    const { x, zf, zr } = model.wheels;
+    const mk = (x, z, front) => ({
+      anchor: new THREE.Vector3(x, 0, z), front, left: x > 0,
+      comp: 0, prevComp: 0, w: 0, spin: 0, contact: false, load: 0,
+      slipLong: 0, slipLat: 0, slipVel: 0, surf: 1, contactPoint: new THREE.Vector3(),
+    });
+    this.wheels = [mk(x, zf, true), mk(-x, zf, true), mk(x, zr, false), mk(-x, zr, false)];
+    this.bodyPoints = model.hull.map((a) => new THREE.Vector3(...a));
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.traverse((o) => { o.geometry?.dispose?.(); });
+    }
     this.mesh = this._buildMesh();
-    scene.add(this.mesh);
+    this.scene.add(this.mesh);
   }
 
   reset(position, heading) {
@@ -183,9 +189,8 @@ export class Car {
 
     // ---- tren motriz
     const ratio = this._ratio();
-    let avgW = 0;
-    for (const w of this.wheels) avgW += w.w;
-    avgW /= 4;
+    const fs = p.frontSplit, Wh = this.wheels;
+    const avgW = fs >= 0.999 ? (Wh[0].w + Wh[1].w) / 2 : fs <= 0.001 ? (Wh[2].w + Wh[3].w) / 2 : (Wh[0].w + Wh[1].w + Wh[2].w + Wh[3].w) / 4;
     const wheelRpm = Math.abs(avgW * ratio) * 60 / (2 * Math.PI);
     // "embrague": a baja velocidad el motor sube libre
     let targetRpm = wheelRpm;
@@ -321,7 +326,8 @@ export class Car {
     couple(W[2], W[3], p.lsdRear);
     const fAvg = (W[0].w + W[1].w) / 2, rAvg = (W[2].w + W[3].w) / 2;
     // freno de mano hidráulico de rally: desacopla el diferencial central para que bloquee solo atrás
-    const dc = this.handbrake > 0.1 ? 0 : (fAvg - rAvg) * Math.min(0.5, p.lsdCenter * h);
+    const awd = p.frontSplit > 0.001 && p.frontSplit < 0.999; // FWD/RWD: ejes independientes
+    const dc = !awd || this.handbrake > 0.1 ? 0 : (fAvg - rAvg) * Math.min(0.5, p.lsdCenter * h);
     W[0].w -= dc; W[1].w -= dc; W[2].w += dc; W[3].w += dc;
 
     // ayuda de estabilidad (simcade): deja derrapar, pero evita el trompo
@@ -427,78 +433,7 @@ export class Car {
     const g = new THREE.Group();
     const body = new THREE.Group();
     g.add(body);
-    const ORANGE = 0xff7a1a, WHITE = 0xfff8ec, DARK = 0x2a2633, GLASS = 0x2d3a55;
-
-    // carrocería baja, estilo hatch de rally caricaturizado
-    const lower = inked(new THREE.BoxGeometry(1.64, 0.5, 3.9), ORANGE, 0.035);
-    lower.position.set(0, 0.0, 0.02);
-    body.add(lower);
-    const hood = inked(new THREE.BoxGeometry(1.56, 0.16, 1.25), ORANGE, 0.03);
-    hood.position.set(0, 0.3, 1.25); hood.rotation.x = 0.07;
-    body.add(hood);
-    const cabin = inked(new THREE.BoxGeometry(1.44, 0.6, 1.95), WHITE, 0.035);
-    cabin.position.set(0, 0.53, -0.35);
-    body.add(cabin);
-    // vidrios
-    const ws = inked(new THREE.BoxGeometry(1.3, 0.5, 0.08), GLASS, 0.02, { castShadow: false });
-    ws.position.set(0, 0.55, 0.64); ws.rotation.x = -0.45;
-    body.add(ws);
-    for (const sx of [-1, 1]) {
-      const side = inked(new THREE.BoxGeometry(0.06, 0.36, 1.45), GLASS, 0.015, { castShadow: false });
-      side.position.set(sx * 0.73, 0.6, -0.3);
-      body.add(side);
-    }
-    const rw = inked(new THREE.BoxGeometry(1.25, 0.4, 0.06), GLASS, 0.015, { castShadow: false });
-    rw.position.set(0, 0.6, -1.33);
-    body.add(rw);
-    // guardabarros ensanchados
-    for (const sx of [-1, 1]) for (const z of [1.27, -1.2]) {
-      const fl = inked(new THREE.BoxGeometry(0.22, 0.32, 1.05), ORANGE, 0.03);
-      fl.position.set(sx * 0.86, 0.12, z);
-      body.add(fl);
-    }
-    // franja y número
-    const stripe = inked(new THREE.BoxGeometry(0.42, 0.02, 3.4), WHITE, 0, { castShadow: false });
-    stripe.position.set(0, 0.39, 0.6);
-    body.add(stripe);
-    const c = document.createElement('canvas'); c.width = 128; c.height = 128;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#fff8ec'; ctx.beginPath(); ctx.arc(64, 64, 60, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 8; ctx.strokeStyle = '#1b1724'; ctx.stroke();
-    ctx.fillStyle = '#1b1724'; ctx.font = 'italic 900 70px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('7', 64, 68);
-    const numTex = new THREE.CanvasTexture(c); numTex.colorSpace = THREE.SRGBColorSpace;
-    for (const sx of [-1, 1]) {
-      const num = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), new THREE.MeshBasicMaterial({ map: numTex, transparent: true }));
-      num.position.set(sx * 0.825, 0.02, -0.1);
-      num.rotation.y = sx * Math.PI / 2;
-      body.add(num);
-    }
-    // alerón
-    const wing = inked(new THREE.BoxGeometry(1.5, 0.07, 0.42), DARK, 0.03);
-    wing.position.set(0, 0.98, -1.35);
-    body.add(wing);
-    for (const sx of [-0.5, 0.5]) {
-      const st = inked(new THREE.BoxGeometry(0.07, 0.2, 0.18), DARK, 0.02);
-      st.position.set(sx, 0.86, -1.32);
-      body.add(st);
-    }
-    // faros auxiliares de rally
-    for (const sx of [-0.45, -0.15, 0.15, 0.45]) {
-      const l = inked(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), 0xfff2a8, 0.02, { emissive: 0x665a10 });
-      l.rotation.x = Math.PI / 2;
-      l.position.set(sx, 0.18, 2.0);
-      body.add(l);
-    }
-    // paragolpes
-    const bump = inked(new THREE.BoxGeometry(1.7, 0.2, 0.25), DARK, 0.03);
-    bump.position.set(0, -0.18, 1.95);
-    body.add(bump);
-    const bumpR = bump.clone(); bumpR.position.z = -1.95; body.add(bumpR);
-    // barra de techo
-    const roof = inked(new THREE.BoxGeometry(0.9, 0.08, 0.5), DARK, 0.02);
-    roof.position.set(0, 0.87, -0.1);
-    body.add(roof);
+    this.model.build(body);
 
     // ruedas
     const tireGeo = new THREE.CylinderGeometry(this.p.wheelRadius, this.p.wheelRadius, 0.27, 14);

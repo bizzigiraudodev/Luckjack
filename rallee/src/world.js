@@ -3,14 +3,18 @@ import * as THREE from 'three';
 import { toon, inked, inkedInstanced, addOutline, INK } from './toon.js';
 
 // ---------------------------------------------------------------- superficies
-export const SURF = { GRASS: 0, GRAVEL: 1, TARMAC: 2 };
+export const SURF = { GRASS: 0, GRAVEL: 1, TARMAC: 2, DIRT: 3 };
 export const SURFACES = [
   // mu: agarre pico · peakSlip/peakAngle: dónde llega al pico · slide: agarre que queda deslizando
   // ripio: pico bajo pero el agarre casi no cae al deslizar → derrapes largos y controlables
   { name: 'Pasto', mu: 0.7, peakSlip: 0.17, peakAngle: 0.18, slide: 0.72, fall: 0.4, roll: 140, dust: [0.52, 0.66, 0.32] },
   { name: 'Ripio', mu: 0.86, peakSlip: 0.16, peakAngle: 0.17, slide: 0.86, fall: 0.3, roll: 70, dust: [0.86, 0.73, 0.52] },
   { name: 'Asfalto', mu: 1.12, peakSlip: 0.1, peakAngle: 0.11, slide: 0.74, fall: 0.8, roll: 18, dust: [0.96, 0.96, 0.98] },
+  // tierra: blanda, menos agarre que el ripio y frena más (resistencia a la rodadura)
+  { name: 'Tierra', mu: 0.78, peakSlip: 0.18, peakAngle: 0.19, slide: 0.84, fall: 0.25, roll: 115, dust: [0.62, 0.46, 0.32] },
 ];
+export const SURF_NAMES = { 1: 'ripio', 2: 'asfalto', 3: 'tierra' };
+export const DEFAULT_MIX = { gravel: 55, dirt: 15, tarmac: 30 };
 
 // ---------------------------------------------------------------- utilidades
 export function mulberry32(a) {
@@ -71,6 +75,8 @@ export class World {
     this.fbm = makeNoise(seed * 7 + 3);
 
     this._buildTrack();
+    this.stage = { start: 0, finish: this.track.count - 70, length: this.track.count - 70, name: 'Sierra Alta' };
+    this._assignSurfaces(DEFAULT_MIX);
     this._bakeTerrain();
     this._buildTerrainMesh();
     this._buildRoadMesh();
@@ -116,13 +122,7 @@ export class World {
       const a = P[(i - 2 + M) % M], b = P[(i + 2) % M];
       tangents.push(new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize());
     }
-    // tramos de superficie alternados
-    const surf = new Uint8Array(M);
-    const segs = [[0, 0.18, SURF.TARMAC], [0.18, 0.56, SURF.GRAVEL], [0.56, 0.7, SURF.TARMAC], [0.7, 0.95, SURF.GRAVEL], [0.95, 1.01, SURF.TARMAC]];
-    for (let i = 0; i < M; i++) {
-      const t = i / M;
-      for (const [a, b, s] of segs) if (t >= a && t < b) surf[i] = s;
-    }
+    const surf = new Uint8Array(M).fill(SURF.GRAVEL); // se define con setSurfaceMix
     this.track = { points: P, tangents, surf, length: len, count: M };
   }
 
@@ -303,27 +303,14 @@ export class World {
   _buildRoadMesh() {
     const { points, tangents, surf, count: M } = this.track;
     const across = 6, hw = this.halfW;
-    const pos = [], col = [], idx = [];
-    const cTar = new THREE.Color(0x55535f), cTar2 = new THREE.Color(0x4a4854), cGrav = new THREE.Color(0xd4ae74), cGrav2 = new THREE.Color(0xc59d63);
-    const cLine = new THREE.Color(0xfaf6ea), c = new THREE.Color();
+    const pos = [], idx = [];
     for (let i = 0; i <= M; i++) {
       const ii = i % M, p = points[ii], t = tangents[ii];
       const sx = -t.z, sz = t.x; // lateral
       for (let j = 0; j <= across; j++) {
         const u = j / across * 2 - 1;
         const x = p.x + sx * u * hw, z = p.z + sz * u * hw;
-        const y = this.heightAt(x, z) + 0.06;
-        pos.push(x, y, z);
-        const s = surf[ii];
-        if (s === SURF.TARMAC) {
-          c.copy((i >> 3) & 1 ? cTar : cTar2);
-          if (Math.abs(u) > 0.88) c.copy(cLine); // líneas de borde
-          if (j === across / 2 && ((i >> 2) & 3) === 0) c.copy(cLine); // eje discontinuo
-        } else {
-          c.copy(cGrav).lerp(cGrav2, (Math.sin(i * 0.7 + j * 2.1) * 0.5 + 0.5));
-          if (Math.abs(u) > 0.8) c.lerp(new THREE.Color(0xb88a52), 0.6);
-        }
-        col.push(c.r, c.g, c.b);
+        pos.push(x, this.heightAt(x, z) + 0.06, z);
       }
     }
     const row = across + 1;
@@ -333,14 +320,117 @@ export class World {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
+    this.roadGeo = geo;
+    this._colorRoad();
     const mat = toon(0xffffff, { vertexColors: true, noCache: true });
     mat.polygonOffset = true; mat.polygonOffsetFactor = -2; mat.polygonOffsetUnits = -2;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
+  }
+
+  _colorRoad() {
+    const { surf, count: M } = this.track;
+    const across = 6;
+    const col = this.roadGeo.attributes.color;
+    const cTar = new THREE.Color(0x55535f), cTar2 = new THREE.Color(0x4a4854), cGrav = new THREE.Color(0xd4ae74), cGrav2 = new THREE.Color(0xc59d63);
+    const cDirt = new THREE.Color(0x9c6a42), cDirt2 = new THREE.Color(0x8a5a36), cRut = new THREE.Color(0x6e4529), cEdge = new THREE.Color(0xb88a52);
+    const cLine = new THREE.Color(0xfaf6ea), c = new THREE.Color();
+    let k = 0;
+    for (let i = 0; i <= M; i++) {
+      const ii = i % M;
+      for (let j = 0; j <= across; j++) {
+        const u = j / across * 2 - 1;
+        const s = surf[ii];
+        if (s === SURF.TARMAC) {
+          c.copy((i >> 3) & 1 ? cTar : cTar2);
+          if (Math.abs(u) > 0.88) c.copy(cLine); // líneas de borde
+          if (j === across / 2 && ((i >> 2) & 3) === 0) c.copy(cLine); // eje discontinuo
+        } else if (s === SURF.DIRT) {
+          c.copy(cDirt).lerp(cDirt2, (Math.sin(i * 0.45 + j * 1.7) * 0.5 + 0.5));
+          if (Math.abs(Math.abs(u) - 0.45) < 0.2) c.lerp(cRut, 0.55); // huellas
+        } else {
+          c.copy(cGrav).lerp(cGrav2, (Math.sin(i * 0.7 + j * 2.1) * 0.5 + 0.5));
+          if (Math.abs(u) > 0.8) c.lerp(cEdge, 0.6);
+        }
+        col.setXYZ(k++, c.r, c.g, c.b);
+      }
+    }
+    col.needsUpdate = true;
+  }
+
+  /** Reparte el tramo en tramos de ripio / tierra / asfalto según porcentajes. */
+  _assignSurfaces(mix) {
+    const { surf, count: M } = this.track;
+    const L = this.stage.length;
+    const parts = [[SURF.GRAVEL, mix.gravel || 0], [SURF.DIRT, mix.dirt || 0], [SURF.TARMAC, mix.tarmac || 0]].filter(([, v]) => v > 0);
+    const total = parts.reduce((a, [, v]) => a + v, 0) || 1;
+    // cantidad de sectores: ~1 cada 450 m, al menos uno por superficie usada
+    const K = Math.max(parts.length, Math.round(L / 450));
+    const counts = parts.map(([s, v]) => ({ s, v, n: Math.max(1, Math.floor((v / total) * K)) }));
+    let left = K - counts.reduce((a, c) => a + c.n, 0);
+    counts.slice().sort((a, b) => ((b.v / total) * K % 1) - ((a.v / total) * K % 1)).forEach((c) => { if (left-- > 0) c.n++; });
+    // orden mezclado (determinista) evitando dos sectores iguales seguidos cuando se puede
+    const rng = mulberry32(this.seed * 977 + Math.round(mix.gravel) * 31 + Math.round(mix.dirt) * 7);
+    const order = [];
+    const pool = counts.map((c) => ({ ...c }));
+    while (order.length < K) {
+      const prev = order[order.length - 1];
+      let cand = pool.filter((c) => c.n > 0 && c.s !== prev);
+      if (!cand.length) cand = pool.filter((c) => c.n > 0);
+      const w = cand.reduce((a, c) => a + c.n, 0);
+      let r = rng() * w, pick = cand[0];
+      for (const c of cand) { r -= c.n; if (r <= 0) { pick = c; break; } }
+      pick.n--; order.push(pick.s);
+    }
+    // largo exacto: cada superficie reparte su total entre sus sectores
+    const nOf = {}; for (const s of order) nOf[s] = (nOf[s] || 0) + 1;
+    const lenOf = {}; for (const [s, v] of parts) lenOf[s] = (v / total) * L / nOf[s];
+    let j = 0;
+    for (const s of order) {
+      const end = Math.min(L, j + lenOf[s]);
+      for (; j < end; j++) surf[(this.stage.start + Math.floor(j)) % M] = s;
+    }
+    for (; j < M; j++) surf[(this.stage.start + j) % M] = order[order.length - 1];
+    this.mix = { ...mix };
+  }
+
+  setSurfaceMix(mix) {
+    this._assignSurfaces(mix);
+    const { N } = this, n1 = N + 1;
+    for (let k = 0; k < n1 * n1; k++) {
+      if (this.roadDist[k] <= this.halfW + 0.6 && this.roadIdx[k] >= 0) this.surfGrid[k] = this.track.surf[this.roadIdx[k]];
+    }
+    this._colorRoad();
+  }
+
+  /** Piedras en la cuerda interna de las curvas que no se pueden cortar (con colisión). */
+  addCutMarkers(spots) {
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+    const max = spots.length * 3;
+    if (!max) return;
+    const [rock, rockL] = inkedInstanced(new THREE.DodecahedronGeometry(1, 0), 0x8f8780, max, 0.06);
+    const rng = mulberry32(this.seed * 53);
+    let n = 0;
+    const { points, tangents, count: M } = this.track;
+    for (const sp of spots) {
+      for (const dj of [-6, 0, 6]) {
+        const i = (sp.index + dj + M) % M, pt = points[i], t = tangents[i];
+        const off = (this.halfW + 1.9) * sp.side; // + = izquierda
+        const x = pt.x + t.z * off, z = pt.z - t.x * off; // (t.z, -t.x) = izquierda
+        const sc = 0.65 + rng() * 0.3;
+        q.setFromEuler(new THREE.Euler(rng() * 3, rng() * 3, rng() * 3));
+        m4.compose(p.set(x, this.heightAt(x, z) + sc * 0.25, z), q, s.set(sc * 1.2, sc * 0.9, sc));
+        rock.setMatrixAt(n++, m4);
+        this.trees.push({ x, z, r: sc * 0.9 });
+      }
+    }
+    rock.count = rockL.count = n;
+    this.scene.add(rock, rockL);
+    this._indexTrees();
   }
 
   // -------------------------------------------------------------- decorado
@@ -440,8 +530,6 @@ export class World {
     this.fans = fan;
 
     // tramo de punta a punta: largada y meta separadas sobre el circuito
-    const M2 = this.track.count;
-    this.stage = { start: 0, finish: M2 - 70, length: M2 - 70, name: 'Sierra Alta' };
     this._buildStartArch(this.stage.start, 'LARGADA', '#ffd23f', 0xff4b3e);
     this._buildStartArch(this.stage.finish, 'META', '#ffffff', 0x2f6bff);
   }

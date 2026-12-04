@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { World, SURFACES } from './world.js';
+import { World, SURFACES, SURF_NAMES, DEFAULT_MIX } from './world.js';
 import { Car } from './car.js';
+import { CAR_MODELS } from './cars.js';
 import { Input } from './input.js';
 import { Dust } from './effects.js';
 import { CarAudio } from './audio.js';
 import { buildPacenotes, noteIcon, CoDriver } from './pacenotes.js';
-import { Tuning, TUNE } from './tuning.js';
+import { Tuning } from './tuning.js';
 
 // ------------------------------------------------------------ escena
 const canvas = document.getElementById('game');
@@ -28,28 +29,53 @@ sun.shadow.bias = -0.0008;
 scene.add(sun, sun.target);
 const SUN_DIR = new THREE.Vector3(0.45, 1, 0.3).normalize();
 
-const world = new World(scene);
-const car = new Car(scene);
-const input = new Input();
-const dust = new Dust(scene);
-const audio = new CarAudio();
-const codriver = new CoDriver();
-const tuning = new Tuning(car, input);
-
-// ------------------------------------------------------------ tramo
-const M = world.track.count;
-const STAGE = world.stage;
-const { notes } = buildPacenotes(world.track, STAGE.start, STAGE.length);
-const SPLITS = [0.25, 0.5, 0.75].map((f) => Math.floor(f * STAGE.length));
-const STORE_KEY = 'rallee.stage.sierra.v1';
 const OPT_KEY = 'rallee.opts.v1';
-
 const store = {
   get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin storage */ } },
 };
-let record = store.get(STORE_KEY, null); // { time, splits: [] }
-const opts = { gearbox: 'auto', codriver: 'voice', assist: 'simcade', ...store.get(OPT_KEY, {}) };
+const opts = { gearbox: 'auto', codriver: 'voice', assist: 'simcade', car: 'awd', ...store.get(OPT_KEY, {}) };
+if (!CAR_MODELS[opts.car]) opts.car = 'awd';
+opts.mix = normMix(opts.mix || DEFAULT_MIX);
+
+const world = new World(scene);
+const car = new Car(scene, CAR_MODELS[opts.car]);
+const input = new Input();
+const dust = new Dust(scene);
+const audio = new CarAudio();
+const codriver = new CoDriver();
+let tuning = new Tuning(car, input);
+
+// ------------------------------------------------------------ tramo
+const M = world.track.count;
+const STAGE = world.stage;
+const SPLITS = [0.25, 0.5, 0.75].map((f) => Math.floor(f * STAGE.length));
+
+/** Porcentajes enteros que suman 100. */
+function normMix(m) {
+  const g = Math.max(0, +m.gravel || 0), d = Math.max(0, +m.dirt || 0), t = Math.max(0, +m.tarmac || 0);
+  const s = g + d + t;
+  if (!s) return { ...DEFAULT_MIX };
+  const gr = Math.round((g / s) * 100), dr = Math.round((d / s) * 100);
+  return { gravel: gr, dirt: dr, tarmac: 100 - gr - dr };
+}
+
+// notas: si una curva se puede cortar se decide una sola vez (las piedras puestas después no cuentan)
+let notes = [], cutMap = null, noCut = [];
+function rebuildNotes() {
+  world.setSurfaceMix(opts.mix);
+  ({ notes } = buildPacenotes(world.track, STAGE.start, STAGE.length, world, cutMap));
+  if (!cutMap) {
+    cutMap = new Map(notes.filter((n) => n.kind === 'corner').map((n) => [n.at, n.cut]));
+    world.addCutMarkers(notes.filter((n) => n.kind === 'corner' && !n.cut).map((n) => ({ index: (STAGE.start + n.apex) % M, side: n.side })));
+  }
+  noCut = notes.filter((n) => n.kind === 'corner' && !n.cut);
+}
+rebuildNotes();
+
+// récord por auto y por mezcla de superficies
+const storeKey = () => `rallee.stage.sierra.v2.${opts.car}.${opts.mix.gravel}-${opts.mix.dirt}-${opts.mix.tarmac}`;
+let record = store.get(storeKey(), null); // { time, splits: [] }
 
 const race = {
   state: 'menu', // menu | countdown | racing | finished | paused
@@ -58,7 +84,43 @@ const race = {
   splitTimes: [], nextSplit: 0,
   callIdx: 0, showIdx: 0,
   wrongWay: 0, flippedTime: 0, finishT: 0,
+  penalties: [], penTotal: 0, jumped: false, cutIdx: 0, cutT: 0, startPos: new THREE.Vector3(),
 };
+
+// ------------------------------------------------------------ penalizaciones
+const PEN = { reset: ['Recolocación', 5], jump: ['Salida anticipada', 10], cut: ['Corte de curva', 5] };
+function penalize(kind) {
+  const [why, secs] = PEN[kind];
+  race.penalties.push({ kind, why, secs, at: race.time });
+  race.penTotal += secs;
+  race.time += secs;
+  flash(`${why} <span class="bad">+${secs.toFixed(1).replace('.', ',')} s</span>`, 2);
+  ui.pen.textContent = `+${race.penTotal} s pen.`;
+}
+/** Durante la cuenta regresiva el auto queda frenado, salvo que aceleres con las luces encendidas: eso es salida anticipada. */
+function countdownLocked() {
+  if (race.state !== 'countdown') return false;
+  if (race.jumped) return false;
+  return !(race.countdown < 3 && input.throttle > 0.3);
+}
+function checkJumpStart() {
+  if (race.state === 'countdown' && !race.jumped && car.pos.distanceTo(race.startPos) > 0.6) {
+    race.jumped = true;
+    penalize('jump');
+  }
+}
+/** Corte en curva de "no cortar": centro del auto fuera de la calzada del lado de adentro. */
+const _rel = new THREE.Vector3();
+function checkCut(dt, idx, j) {
+  while (race.cutIdx < noCut.length && noCut[race.cutIdx].end + 8 < j) { race.cutIdx++; race.cutT = 0; }
+  const c = noCut[race.cutIdx];
+  if (!c || j < c.at - 4 || c.penalized) return;
+  const p = world.track.points[idx], t = world.track.tangents[idx];
+  _rel.copy(car.pos).sub(p);
+  const lat = _rel.x * t.z - _rel.z * t.x; // + = izquierda
+  if (Math.sign(lat) === c.side && Math.abs(lat) > world.halfW + 0.8) race.cutT += dt; else race.cutT = Math.max(0, race.cutT - dt * 0.5);
+  if (race.cutT > 0.25) { c.penalized = true; race.cutT = 0; penalize('cut'); }
+}
 
 function stageDist(idx) {
   let j = (idx - STAGE.start + M) % M;
@@ -76,8 +138,7 @@ function placeCarAt(idx, back = 0) {
 function resetToTrack() {
   const n = world.nearestTrackIndex(car.pos.x, car.pos.z, race.trackIdx, 200);
   placeCarAt(n.index);
-  flash('Recolocado <span class="bad">+5,0 s</span>');
-  race.time += 5; // penalización como en un rally
+  penalize('reset');
 }
 
 function applyOpts() {
@@ -94,7 +155,10 @@ function startStage() {
   applyOpts();
   placeCarAt(STAGE.start, 12);
   car.gear = 1;
-  Object.assign(race, { state: 'countdown', countdown: 4, time: 0, progress: -12, splitTimes: [], nextSplit: 0, callIdx: 0, showIdx: 0, wrongWay: 0, flippedTime: 0 });
+  Object.assign(race, { state: 'countdown', countdown: 4, time: 0, progress: -12, splitTimes: [], nextSplit: 0, callIdx: 0, showIdx: 0, wrongWay: 0, flippedTime: 0, penalties: [], penTotal: 0, jumped: false, cutIdx: 0, cutT: 0 });
+  race.startPos.copy(car.pos);
+  for (const n of noCut) n.penalized = false;
+  ui.pen.textContent = '';
   for (const id of ['menu', 'pause', 'results']) $(id).classList.add('hidden');
   ui.hud.classList.remove('hidden-hud');
   document.body.classList.add('racing');
@@ -122,7 +186,7 @@ function toMenu() {
 const $ = (id) => document.getElementById(id);
 const ui = {
   hud: $('hud'), time: $('time'), delta: $('delta'), best: $('best'), notes: $('notes'),
-  progFill: $('prog-fill'), progCar: $('prog-car'), cd: $('countdown'), msg: $('msg'), wrong: $('wrongway'),
+  progFill: $('prog-fill'), progCar: $('prog-car'), cd: $('countdown'), msg: $('msg'), wrong: $('wrongway'), pen: $('pen'),
 };
 if (isTouch) document.body.classList.add('touch');
 
@@ -137,9 +201,17 @@ $('stage-name').textContent = STAGE.name;
 $('stage-km').textContent = `${(STAGE.length / 1000).toFixed(2)} km`;
 $('menu-stage').textContent = STAGE.name;
 $('res-stage').textContent = STAGE.name;
+function mixBar(el, mix) {
+  el.innerHTML = [['gravel', 'Ripio'], ['dirt', 'Tierra'], ['tarmac', 'Asfalto']].filter(([k]) => mix[k] > 0)
+    .map(([k, name]) => `<span class="mx ${k}" style="flex:${mix[k]}">${mix[k] >= 28 ? `${name} ${mix[k]}%` : `${mix[k]}%`}</span>`).join('');
+}
 function refreshMenu() {
-  const gravel = [...Array(STAGE.length).keys()].filter((j) => world.track.surf[(STAGE.start + j) % M] === 1).length;
-  $('menu-meta').textContent = `${(STAGE.length / 1000).toFixed(2)} km · ${Math.round((gravel / STAGE.length) * 100)}% ripio · ${notes.filter((n) => n.kind === 'corner').length} curvas`;
+  record = store.get(storeKey(), null);
+  const corners = notes.filter((n) => n.kind === 'corner');
+  $('menu-meta').textContent = `${(STAGE.length / 1000).toFixed(2)} km · ${corners.length} curvas · ${corners.filter((n) => !n.cut).length} sin corte`;
+  mixBar($('menu-mix'), opts.mix);
+  const m = CAR_MODELS[opts.car];
+  $('car-info').innerHTML = `<b>${m.name}</b> · ${m.kind}<div class="car-blurb">${m.blurb}</div>`;
   $('menu-best').textContent = record ? `Récord ${fmt(record.time)}` : 'Sin récord todavía';
   ui.best.textContent = record ? `Récord ${fmt(record.time)}` : '';
 }
@@ -149,17 +221,60 @@ for (const seg of document.querySelectorAll('.seg')) {
   for (const b of seg.children) b.addEventListener('click', () => {
     opts[seg.dataset.opt] = b.dataset.v;
     if (seg.dataset.opt === 'assist') { tuning.preset(b.dataset.v); renderTune(); }
+    if (seg.dataset.opt === 'car') { selectCar(b.dataset.v); return; }
     applyOpts();
   });
 }
 applyOpts();
 $('play').addEventListener('click', startStage);
 
+function selectCar(id) {
+  opts.car = id;
+  car.setModel(CAR_MODELS[id]);
+  car.manual = opts.gearbox === 'manual';
+  tuning = new Tuning(car, input);
+  tuning.preset(opts.assist);
+  placeCarAt(STAGE.start, 12);
+  applyOpts();
+  refreshMenu();
+}
+
+// ------------------------------------------------------------ superficies del tramo
+const SURF_KEYS = ['gravel', 'dirt', 'tarmac'];
+let draftMix = { ...opts.mix };
+function renderSurf() {
+  for (const k of SURF_KEYS) { $('sf-' + k).value = draftMix[k]; $('sv-' + k).textContent = `${draftMix[k]} %`; }
+  mixBar($('surf-bar'), draftMix);
+}
+$('surf-list').addEventListener('input', (e) => {
+  const key = e.target.dataset?.key;
+  if (!key) return;
+  // mover uno reparte el resto entre los otros dos, manteniendo su proporción
+  const v = Math.round(+e.target.value / 5) * 5;
+  const others = SURF_KEYS.filter((k) => k !== key);
+  const rest = 100 - v, sumO = others.reduce((a, k) => a + draftMix[k], 0);
+  const a = sumO ? Math.round((draftMix[others[0]] / sumO) * rest / 5) * 5 : Math.round(rest / 10) * 5;
+  draftMix = { ...draftMix, [key]: v, [others[0]]: a, [others[1]]: rest - a };
+  renderSurf();
+});
+for (const b of document.querySelectorAll('[data-mix]')) b.addEventListener('click', () => {
+  const [g, d, t] = b.dataset.mix.split(',').map(Number);
+  draftMix = { gravel: g, dirt: d, tarmac: t };
+  renderSurf();
+});
+$('open-surf').addEventListener('click', () => { draftMix = { ...opts.mix }; renderSurf(); $('menu').classList.add('hidden'); $('surface').classList.remove('hidden'); });
+$('surf-close').addEventListener('click', () => {
+  const mix = normMix(draftMix);
+  if (SURF_KEYS.some((k) => mix[k] !== opts.mix[k])) { opts.mix = mix; store.set(OPT_KEY, opts); rebuildNotes(); }
+  $('surface').classList.add('hidden'); $('menu').classList.remove('hidden');
+  refreshMenu();
+});
+
 // ------------------------------------------------------------ taller de manejo
 let tuneFrom = 'menu';
 function renderTune() {
   let html = '', group = '';
-  for (const t of TUNE) {
+  for (const t of tuning.list) {
     if (t.group !== group) { group = t.group; html += `<div class="tune-group">${group}</div>`; }
     const v = tuning.values[t.key];
     if (t.type === 'bool') {
@@ -180,7 +295,7 @@ function renderTune() {
 $('tune-list').addEventListener('input', (e) => {
   const el = e.target, key = el.dataset?.key;
   if (!key || el.type !== 'range') return;
-  const t = TUNE.find((x) => x.key === key), v = parseFloat(el.value);
+  const t = tuning.list.find((x) => x.key === key), v = parseFloat(el.value);
   tuning.set(key, v); tuning.save();
   $('tv-' + key).textContent = t.fmt(v);
   $('tune-code').value = tuning.exportCode();
@@ -202,12 +317,18 @@ $('tune-copy').addEventListener('click', async () => {
   catch { $('tune-code').select(); tuneMsg('Seleccioná el código y copialo a mano', ''); }
 });
 $('tune-load').addEventListener('click', () => {
-  if (tuning.importCode($('tune-code').value)) { renderTune(); tuneMsg('Ajuste cargado', 'ok'); }
-  else tuneMsg('Ese código no es válido (tiene que empezar con RLY1:)', 'err');
+  const parsed = Tuning.parseCode($('tune-code').value);
+  if (!parsed) { tuneMsg('Ese código no es válido (tiene que empezar con RLY2:)', 'err'); return; }
+  if (parsed.car !== opts.car) {
+    if (race.state !== 'menu') { tuneMsg(`Ese ajuste es del ${CAR_MODELS[parsed.car].name}: cargalo desde el menú`, 'err'); return; }
+    selectCar(parsed.car);
+  }
+  tuning.importDiff(parsed.diff); renderTune(); tuneMsg(`Ajuste cargado en el ${CAR_MODELS[parsed.car].name}`, 'ok');
 });
 function tuneMsg(text, cls) { const m = $('tune-msg'); m.textContent = text; m.className = 'tune-msg ' + cls; }
 function openTune(from) {
   tuneFrom = from;
+  $('tune-car').textContent = CAR_MODELS[opts.car].name;
   renderTune();
   $(from).classList.add('hidden');
   $('tune').classList.remove('hidden');
@@ -265,7 +386,8 @@ function renderNotes(force = false) {
     const word = n.kind !== 'corner';
     const cls = ['note', k === 0 ? 'now pop' : '', word ? 'word' : '', n.caution ? 'caution' : ''].join(' ');
     const linkTxt = n.link === 'y' ? 'y' : n.link === 'entra' ? 'entra' : n.link === 'larga recta' ? 'recta' : n.link ? `${n.link} m` : '';
-    return `<div class="${cls}">${noteIcon(n, k === 0 ? 64 : 44)}<div class="big">${n.label.big}</div>${n.label.small ? `<div class="small">${n.label.small}</div>` : ''}${k === 0 ? '<div class="dist" id="note-dist"></div>' : `<div class="link">${linkTxt}</div>`}</div>`;
+    const cut = n.kind === 'corner' ? `<div class="cut ${n.cut ? 'yes' : 'no'}">${n.cut ? 'CORTA' : 'NO CORTAR'}</div>` : '';
+    return `<div class="${cls}">${noteIcon(n, k === 0 ? 64 : 44)}<div class="big">${n.label.big}</div>${n.label.small ? `<div class="small">${n.label.small}</div>` : ''}${cut}${k === 0 ? '<div class="dist" id="note-dist"></div>' : `<div class="link">${linkTxt}</div>`}</div>`;
   }).join('');
 }
 
@@ -353,6 +475,7 @@ function updateCamera(dt) {
 function updateRace(dt) {
   if (race.state === 'countdown') {
     race.countdown -= dt;
+    checkJumpStart();
     const lit = Math.max(0, Math.min(3, Math.ceil(4 - race.countdown) - 1));
     const go = race.countdown <= 0;
     ui.cd.innerHTML = [0, 1, 2].map((i) => `<div class="lamp ${go ? 'green' : i < lit ? 'red' : ''}"></div>`).join('');
@@ -375,6 +498,8 @@ function updateRace(dt) {
   const j = stageDist(n.index);
   // solo se avanza de a poco: evita "atajos" que salten el tramo
   if (n.dist < 30 && j > race.progress && (j - race.progress < 40 || (n.dist < world.halfW + 2 && j - race.progress < 250))) race.progress = j;
+
+  checkCut(dt, n.index, j);
 
   const t = world.track.tangents[n.index];
   const along = car.vel.x * t.x + car.vel.z * t.z;
@@ -415,7 +540,7 @@ function finishStage() {
   const prev = record;
   race.wasRecord = !prev || race.final < prev.time;
   race.prevRecord = prev;
-  if (race.wasRecord) { record = { time: race.final, splits: race.splitTimes.slice() }; store.set(STORE_KEY, record); }
+  if (race.wasRecord) { record = { time: race.final, splits: race.splitTimes.slice() }; store.set(storeKey(), record); }
   const d = prev ? race.final - prev.time : null;
   flash(`META  ${fmt(race.final)}${d != null ? `  <span class="${d <= 0 ? 'good' : 'bad'}">${fmtDelta(d)}</span>` : ''}`, 3);
   codriver.say(race.wasRecord ? 'Meta. ¡Récord del tramo!' : 'Meta.', true);
@@ -434,6 +559,14 @@ function showResults() {
     const d = ref != null ? tm - ref : null;
     return `<tr><td>${name}</td><td>${fmt(tm)}</td><td>${ref != null ? fmt(ref) : '–'}</td><td class="${d == null ? '' : d <= 0 ? 'good' : 'bad'}">${d == null ? '–' : fmtDelta(d)}</td></tr>`;
   }).join('');
+  const pens = race.penalties;
+  if (pens.length) {
+    const by = {};
+    for (const p of pens) { by[p.why] = by[p.why] || { n: 0, s: 0 }; by[p.why].n++; by[p.why].s += p.secs; }
+    $('res-pen').innerHTML = `<div class="ev-label">Penalizaciones · +${race.penTotal} s</div>` +
+      Object.entries(by).map(([why, v]) => `<div class="pen-row"><span>${why}${v.n > 1 ? ` ×${v.n}` : ''}</span><span class="bad">+${v.s} s</span></div>`).join('');
+  } else $('res-pen').innerHTML = '<div class="pen-clean">Tramo limpio: sin penalizaciones</div>';
+  $('res-car').textContent = `${CAR_MODELS[opts.car].name} · ${opts.mix.gravel}% ripio · ${opts.mix.dirt}% tierra · ${opts.mix.tarmac}% asfalto`;
   $('results').classList.remove('hidden');
   refreshMenu();
 }
@@ -532,7 +665,7 @@ function frame(now) {
   input.update(dt);
 
   if (race.state === 'racing' || race.state === 'countdown') {
-    car.update(dt, input, world, race.state === 'countdown');
+    car.update(dt, input, world, countdownLocked());
     updateRace(dt);
     updateCamera(dt);
   } else if (race.state === 'finished') {
@@ -561,4 +694,9 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // acceso para pruebas automáticas
-window.__rallee = { tuning, car, world, race, input, notes, startStage, quality, renderer, codriver, step: (dt) => { input.update(dt); car.update(dt, input, world, race.state === 'countdown'); updateRace(dt); } };
+window.__rallee = {
+  get tuning() { return tuning; }, get notes() { return notes; }, get noCut() { return noCut; }, opts,
+  car, world, race, input, startStage, selectCar, quality, renderer, codriver, CAR_MODELS,
+  setMix: (m) => { opts.mix = normMix(m); rebuildNotes(); refreshMenu(); },
+  step: (dt) => { input.update(dt); car.update(dt, input, world, countdownLocked()); updateRace(dt); },
+};
