@@ -83,11 +83,13 @@ export class Car {
       slipLong: 0, slipLat: 0, slipVel: 0, surf: 1, contactPoint: new THREE.Vector3(),
     });
     this.wheels = [mk(x, zf, true), mk(-x, zf, true), mk(x, zr, false), mk(-x, zr, false)];
-    this.bodyPoints = model.hull.map((a) => new THREE.Vector3(...a));
-    if (this.mesh) {
-      this.scene.remove(this.mesh);
-      this.mesh.traverse((o) => { o.geometry?.dispose?.(); });
-    }
+    this.rebuildMesh();
+  }
+
+  /** Reconstruye solo la parte visual (p. ej. cuando termina de cargar el modelo 3D). */
+  rebuildMesh() {
+    this.bodyPoints = this.model.hull.map((a) => new THREE.Vector3(...a));
+    if (this.mesh) this.scene.remove(this.mesh);
     this.mesh = this._buildMesh();
     this.scene.add(this.mesh);
   }
@@ -443,12 +445,16 @@ export class Car {
     tireGeo.rotateZ(Math.PI / 2);
     const rimGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.29, 6);
     rimGeo.rotateZ(Math.PI / 2);
+    const L = this.model.loaded;
     this.wheelMeshes = this.wheels.map((w) => {
       const pivot = new THREE.Group();
       const spin = new THREE.Group();
-      const tire = inked(tireGeo, 0x2b2730, 0.03);
-      const rim = new THREE.Mesh(rimGeo, toon(0xe8e4f0));
-      spin.add(tire, rim);
+      if (L) spin.add((w.left ? L.wheelL : L.wheelR).clone(true));
+      else {
+        const tire = inked(tireGeo, 0x2b2730, 0.03);
+        const rim = new THREE.Mesh(rimGeo, toon(0xe8e4f0));
+        spin.add(tire, rim);
+      }
       pivot.add(spin);
       pivot.position.copy(w.anchor);
       g.add(pivot);

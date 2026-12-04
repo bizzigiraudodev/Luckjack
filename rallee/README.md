@@ -43,3 +43,7 @@ npm run build    # genera dist/ para publicar
 Los parámetros del auto están en `CAR_DEFAULTS` (`src/car.js`); cada superficie en `SURFACES` (`src/world.js`).
 
 `npm run single` genera `dist/rallee-single.html`, un único archivo autocontenido para compartir.
+
+## Créditos
+
+Modelos de autos: [Scitizia Rally Fleet 64](https://github.com/kayquer/scitizia-frota-64) (CC0 1.0). En el juego se les aplica sombreado toon, contornos y libreas propias. Ver `assets/cars/CREDITS.md`.

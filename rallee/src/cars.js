@@ -181,9 +181,10 @@ export const CAR_MODELS = {
   fwd: {
     id: 'fwd', drive: 'FWD', name: 'Colibrí R2', kind: 'Hatch · tracción delantera',
     blurb: 'Liviano y nervioso. Empuja de trompa: soltá el gas o usá el freno de mano para que gire la cola.',
-    wheels: { x: 0.79, zf: 1.0, zr: -1.42, r: 0.32 },
+    wheels: { x: 0.78, zf: 1.0, zr: -1.56, r: 0.3 },
+    glb: { file: 'rojao', offset: [0, -0.53, -0.28] },
     params: {
-      mass: 1090, inertia: [1300, 1180, 420], wheelRadius: 0.32,
+      mass: 1090, inertia: [1300, 1180, 420], wheelRadius: 0.3,
       frontSplit: 1, lsdFront: 28, lsdRear: 0, lsdCenter: 0,
       power: 0.82, gears: [3.25, 2.25, 1.7, 1.36, 1.12, 0.95], finalDrive: 4.4,
       brakeBias: 0.64, handbrake: 4300, antiRollFront: 6500, antiRollRear: 10500,
@@ -191,6 +192,7 @@ export const CAR_MODELS = {
     },
     hull: hull(0.86, 1.78, -2.0, -0.3, 0.8, 0.4, -1.6),
     build(body) {
+      if (this.loaded) { body.add(this.loaded.body.clone(true)); return; }
       const W = 1.74, yb = -0.36, r = 0.42;
       const prof = [
         ...underside(-2.0, 1.75, -1.42, 1.0, r, yb),
@@ -228,15 +230,17 @@ export const CAR_MODELS = {
   rwd: {
     id: 'rwd', drive: 'RWD', name: 'Furia 037', kind: 'Coupé motor central · tracción trasera',
     blurb: 'Bajo, ancho y con el motor atrás. Rota con el acelerador: dosificá el gas en la salida.',
-    wheels: { x: 0.86, zf: 1.38, zr: -1.07, r: 0.34 },
+    wheels: { x: 0.71, zf: 1.4, zr: -1.02, r: 0.3 },
+    glb: { file: 'lampiao', livery: 'martini', colors: { Pintura: 0xf6f3ec, Secundaria: 0x123a8c }, offset: [0, -0.555, 0.19] },
     params: {
-      mass: 1170, inertia: [1500, 1280, 450],
+      mass: 1170, inertia: [1500, 1280, 450], wheelRadius: 0.3,
       frontSplit: 0, lsdFront: 0, lsdRear: 18, lsdCenter: 0,
       power: 1.0, brakeBias: 0.56, handbrake: 4400,
       antiRollFront: 10000, antiRollRear: 5000, rearGrip: 1.1, springK: 38000,
     },
     hull: hull(0.92, 2.3, -1.8, -0.3, 0.66, 0.4, -0.6),
     build(body) {
+      if (this.loaded) { body.add(this.loaded.body.clone(true)); return; }
       const W = 1.86, yb = -0.38, r = 0.44;
       const prof = [
         ...underside(-1.78, 2.22, -1.07, 1.38, r, yb),
@@ -282,13 +286,15 @@ export const CAR_MODELS = {
   awd: {
     id: 'awd', drive: 'AWD', name: 'Tifón Evo', kind: 'Sedán turbo · tracción total',
     blurb: 'El más fácil de llevar rápido. Podés mover el reparto de tracción en el Taller.',
-    wheels: { x: 0.83, zf: 1.22, zr: -1.42, r: 0.34 },
+    wheels: { x: 0.745, zf: 1.14, zr: -1.46, r: 0.31 },
+    glb: { file: 'granito', livery: 'chevron', colors: { Pintura: 0xfaf8f3, Secundaria: 0xd61f26 }, offset: [0, -0.54, -0.16] },
     params: {
-      mass: 1300, inertia: [1700, 1520, 490],
+      mass: 1300, inertia: [1700, 1520, 490], wheelRadius: 0.31,
       frontSplit: 0.4, lsdFront: 16, lsdRear: 22, lsdCenter: 20, power: 1.08,
     },
     hull: hull(0.88, 2.1, -2.3, -0.3, 0.7, 0.3, -1.0),
     build(body) {
+      if (this.loaded) { body.add(this.loaded.body.clone(true)); return; }
       const W = 1.78, yb = -0.36, r = 0.44;
       const prof = [
         ...underside(-2.22, 2.02, -1.42, 1.22, r, yb),

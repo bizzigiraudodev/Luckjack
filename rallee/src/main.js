@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { World, SURFACES, SURF_NAMES, DEFAULT_MIX } from './world.js';
 import { Car } from './car.js';
 import { CAR_MODELS } from './cars.js';
+import { loadCarModels } from './carmodels.js';
 import { Input } from './input.js';
 import { Dust } from './effects.js';
 import { CarAudio } from './audio.js';
@@ -45,6 +46,8 @@ const dust = new Dust(scene);
 const audio = new CarAudio();
 const codriver = new CoDriver();
 let tuning = new Tuning(car, input);
+// modelos 3D: mientras cargan se ve la carrocería simple; al terminar se reemplaza
+loadCarModels(CAR_MODELS).then(() => car.rebuildMesh()).catch((e) => console.warn('No se pudieron cargar los modelos 3D', e));
 
 // ------------------------------------------------------------ tramo
 const M = world.track.count;
