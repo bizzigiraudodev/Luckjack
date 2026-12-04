@@ -66,9 +66,10 @@
       <div class="event">
         <div class="ev-label">Tramo</div>
         <div class="ev-name" id="menu-stage">Sierra Alta</div>
+        <div class="ev-seed" id="menu-seed"></div>
         <div class="ev-meta" id="menu-meta"></div>
         <div class="mixbar" id="menu-mix"></div>
-        <button id="open-surf" class="ghost slim">Superficies del tramo</button>
+        <div class="ev-btns"><button id="new-stage" class="ghost slim">Nuevo tramo 🎲</button><button id="open-surf" class="ghost slim">Configurar tramo</button></div>
         <div class="ev-best" id="menu-best"></div>
       </div>
       </div>
@@ -131,7 +132,10 @@
   <div id="surface" class="overlay hidden">
     <div class="sheet small surf-sheet">
       <div class="ev-label">Tramo</div>
-      <div class="title">Superficies</div>
+      <div class="title">Configurar</div>
+      <div class="seed-row"><label for="seed-in">Tramo Nº</label><input id="seed-in" type="text" inputmode="numeric" maxlength="6" autocomplete="off" /><button id="seed-rand" class="ghost" aria-label="Número al azar">🎲</button></div>
+      <div class="seed-hint">El mismo número genera siempre el mismo tramo: pasáselo a otro para correr el mismo.</div>
+      <div class="ev-label surf-label">Superficies</div>
       <div class="mixbar big" id="surf-bar"></div>
       <div id="surf-list" class="surf-list">
         <div class="tune-row"><label for="sf-gravel">Ripio <small>suelto, derrapes largos</small></label><span class="val" id="sv-gravel"></span><input type="range" id="sf-gravel" data-key="gravel" min="0" max="100" step="5"></div>

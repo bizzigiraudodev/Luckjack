@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { World, SURFACES, SURF_NAMES, DEFAULT_MIX } from './world.js';
+import { World, SURFACES, DEFAULT_MIX, randomSeed } from './world.js';
 import { Car } from './car.js';
 import { CAR_MODELS } from './cars.js';
 import { loadCarModels } from './carmodels.js';
@@ -39,7 +39,10 @@ const opts = { gearbox: 'auto', codriver: 'voice', assist: 'simcade', car: 'awd'
 if (!CAR_MODELS[opts.car]) opts.car = 'awd';
 opts.mix = normMix(opts.mix || DEFAULT_MIX);
 
-const world = new World(scene);
+// semilla del tramo: ?tramo=123 en la URL, o la última usada, o una nueva al azar
+const urlSeed = parseInt(new URLSearchParams(location.search).get('tramo'), 10);
+opts.seed = Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : (opts.seed > 0 ? opts.seed : randomSeed());
+let world = new World(scene, opts.seed);
 const car = new Car(scene, CAR_MODELS[opts.car]);
 const input = new Input();
 const dust = new Dust(scene);
@@ -50,9 +53,9 @@ let tuning = new Tuning(car, input);
 loadCarModels(CAR_MODELS).then(() => car.rebuildMesh()).catch((e) => console.warn('No se pudieron cargar los modelos 3D', e));
 
 // ------------------------------------------------------------ tramo
-const M = world.track.count;
-const STAGE = world.stage;
-const SPLITS = [0.25, 0.5, 0.75].map((f) => Math.floor(f * STAGE.length));
+let M = world.track.count;
+let STAGE = world.stage;
+let SPLITS = [0.25, 0.5, 0.75].map((f) => Math.floor(f * STAGE.length));
 
 /** Porcentajes enteros que suman 100. */
 function normMix(m) {
@@ -77,7 +80,7 @@ function rebuildNotes() {
 rebuildNotes();
 
 // récord por auto y por mezcla de superficies
-const storeKey = () => `rallee.stage.sierra.v2.${opts.car}.${opts.mix.gravel}-${opts.mix.dirt}-${opts.mix.tarmac}`;
+const storeKey = () => `rallee.stage.v3.${opts.seed}.${opts.car}.${opts.mix.gravel}-${opts.mix.dirt}-${opts.mix.tarmac}`;
 let record = store.get(storeKey(), null); // { time, splits: [] }
 
 const race = {
@@ -205,10 +208,32 @@ const fmt = (t) => {
 };
 const fmtDelta = (d) => `${d < 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`;
 
-$('stage-name').textContent = STAGE.name;
-$('stage-km').textContent = `${(STAGE.length / 1000).toFixed(2)} km`;
-$('menu-stage').textContent = STAGE.name;
-$('res-stage').textContent = STAGE.name;
+function stageLabels() {
+  $('stage-name').textContent = STAGE.name;
+  $('stage-km').textContent = `${(STAGE.length / 1000).toFixed(2)} km`;
+  $('menu-stage').textContent = STAGE.name;
+  $('res-stage').textContent = STAGE.name;
+  $('menu-seed').textContent = `Tramo #${opts.seed}`;
+  }
+stageLabels();
+
+/** Genera otro tramo (terreno, trazado, decorado, notas) sin recargar la página. */
+function loadStage(seed) {
+  seed = Math.max(1, Math.min(999999, Math.floor(seed) || 1));
+  world.dispose();
+  opts.seed = seed;
+  world = new World(scene, seed);
+  M = world.track.count;
+  STAGE = world.stage;
+  SPLITS = [0.25, 0.5, 0.75].map((f) => Math.floor(f * STAGE.length));
+  cutMap = null;
+  rebuildNotes();
+  store.set(OPT_KEY, opts);
+  try { const u = new URL(location.href); u.searchParams.set('tramo', seed); history.replaceState(null, '', u); } catch { /* sin history */ }
+  stageLabels();
+  placeCarAt(STAGE.start, 12);
+  refreshMenu();
+}
 function mixBar(el, mix) {
   el.innerHTML = [['gravel', 'Ripio'], ['dirt', 'Tierra'], ['tarmac', 'Asfalto']].filter(([k]) => mix[k] > 0)
     .map(([k, name]) => `<span class="mx ${k}" style="flex:${mix[k]}">${mix[k] >= 28 ? `${name} ${mix[k]}%` : `${mix[k]}%`}</span>`).join('');
@@ -270,10 +295,20 @@ for (const b of document.querySelectorAll('[data-mix]')) b.addEventListener('cli
   draftMix = { gravel: g, dirt: d, tarmac: t };
   renderSurf();
 });
-$('open-surf').addEventListener('click', () => { draftMix = { ...opts.mix }; renderSurf(); $('menu').classList.add('hidden'); $('surface').classList.remove('hidden'); });
+$('open-surf').addEventListener('click', () => { draftMix = { ...opts.mix }; $('seed-in').value = opts.seed; renderSurf(); $('menu').classList.add('hidden'); $('surface').classList.remove('hidden'); });
+$('seed-rand').addEventListener('click', () => { $('seed-in').value = randomSeed(); });
+$('seed-in').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); });
+$('new-stage').addEventListener('click', () => {
+  const b = $('new-stage'); b.textContent = 'Generando…'; b.disabled = true;
+  setTimeout(() => { loadStage(randomSeed()); b.textContent = 'Nuevo tramo 🎲'; b.disabled = false; }, 30); // deja pintar el aviso antes de generar
+});
 $('surf-close').addEventListener('click', () => {
   const mix = normMix(draftMix);
-  if (SURF_KEYS.some((k) => mix[k] !== opts.mix[k])) { opts.mix = mix; store.set(OPT_KEY, opts); rebuildNotes(); }
+  const seed = parseInt($('seed-in').value, 10);
+  const mixChanged = SURF_KEYS.some((k) => mix[k] !== opts.mix[k]);
+  opts.mix = mix;
+  if (seed > 0 && seed !== opts.seed) loadStage(seed);
+  else if (mixChanged) { store.set(OPT_KEY, opts); rebuildNotes(); }
   $('surface').classList.add('hidden'); $('menu').classList.remove('hidden');
   refreshMenu();
 });
@@ -704,8 +739,8 @@ requestAnimationFrame(frame);
 
 // acceso para pruebas automáticas
 window.__rallee = {
-  get tuning() { return tuning; }, get notes() { return notes; }, get noCut() { return noCut; }, opts,
-  car, world, race, input, startStage, selectCar, quality, renderer, codriver, CAR_MODELS,
+  get tuning() { return tuning; }, get notes() { return notes; }, get noCut() { return noCut; }, get world() { return world; }, opts, loadStage, World,
+  car, race, input, startStage, selectCar, quality, renderer, codriver, CAR_MODELS,
   setMix: (m) => { opts.mix = normMix(m); rebuildNotes(); refreshMenu(); },
   updateRaceOnly: (dt, forceJ) => { if (forceJ != null) checkCut(dt, (STAGE.start + forceJ) % M, forceJ); else updateRace(dt); },
   step: (dt) => { input.update(dt); car.update(dt, input, world, race.state === 'countdown'); updateRace(dt); },

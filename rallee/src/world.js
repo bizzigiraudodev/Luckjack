@@ -62,10 +62,27 @@ function minRadius(D) {
 
 const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
+// ---------------------------------------------------------------- nombres de tramo
+// sustantivo con género (f/m) + complemento que concuerda
+const NAME_A = [['Sierra', 'f'], ['Quebrada', 'f'], ['Cuesta', 'f'], ['Loma', 'f'], ['Valle', 'm'], ['Paso', 'm'], ['Cerro', 'm'], ['Monte', 'm'], ['Bosque', 'm'], ['Camino', 'm'], ['Portezuelo', 'm'], ['Arroyo', 'm']];
+const NAME_B = [['Alto', 'Alta'], ['Escondido', 'Escondida'], ['Viejo', 'Vieja'], ['Colorado', 'Colorada'], ['Largo', 'Larga'], ['Grande', 'Grande'],
+  'del Cóndor', 'de los Pinos', 'del Viento', 'de la Niebla', 'del Zorro', 'de Piedra', 'del Sol', 'del Puma'];
+export function stageName(seed) {
+  const r = mulberry32(seed * 7919 + 17);
+  const [noun, g] = NAME_A[Math.floor(r() * NAME_A.length)];
+  const adj = NAME_B[Math.floor(r() * NAME_B.length)];
+  return `${noun} ${Array.isArray(adj) ? adj[g === 'f' ? 1 : 0] : adj}`;
+}
+export const randomSeed = () => 1 + Math.floor(Math.random() * 999999);
+
 // ---------------------------------------------------------------- mundo
 export class World {
   constructor(scene, seed = 11) {
-    this.scene = scene;
+    // todo lo del mundo cuelga de un grupo propio: así se puede tirar y generar otro tramo sin recargar
+    this.parentScene = scene;
+    this.root = new THREE.Group();
+    scene.add(this.root);
+    this.scene = this.root;
     this.seed = seed;
     this.SIZE = 1400;
     this.N = 400;
@@ -75,13 +92,23 @@ export class World {
     this.fbm = makeNoise(seed * 7 + 3);
 
     this._buildTrack();
-    this.stage = { start: 0, finish: this.track.count - 70, length: this.track.count - 70, name: 'Sierra Alta' };
+    this.stage = { start: 0, finish: this.track.count - 70, length: this.track.count - 70, name: stageName(seed) };
     this._assignSurfaces(DEFAULT_MIX);
     this._bakeTerrain();
     this._buildTerrainMesh();
     this._buildRoadMesh();
     this._buildProps();
     this._buildSky();
+  }
+
+  /** Libera el tramo actual (geometrías y texturas) y lo saca de la escena. */
+  dispose() {
+    this.parentScene.remove(this.root);
+    this.root.traverse((o) => {
+      o.geometry?.dispose?.();
+      const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of ms) m.map?.dispose?.();
+    });
   }
 
   baseHeight(x, z) {
@@ -127,11 +154,17 @@ export class World {
   }
 
   _candidateTrack(rng, safe = false) {
-    const K = 15, base = [];
+    // forma general aleatoria: cantidad de puntos, giro, achatamiento, tamaño y cuánto serpentea
+    const K = 12 + Math.floor(rng() * 7);
+    const rot = rng() * Math.PI * 2, aspect = 0.72 + rng() * 0.28;
+    const rBase = 250 + rng() * 80, rVar = 140 + rng() * 90;
+    this._wiggle = 55 + rng() * 30;
+    const base = [];
     for (let i = 0; i < K; i++) {
-      const a = (i / K) * Math.PI * 2 + (rng() - 0.5) * 0.2;
-      const r = 300 + rng() * 190 * (i % 4 === 0 ? 0.6 : 1);
-      base.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r * 0.9));
+      const a = (i / K) * Math.PI * 2 + (rng() - 0.5) * 0.25;
+      const r = rBase + rng() * rVar * (rng() < 0.3 ? 0.55 : 1);
+      const x = Math.cos(a) * r, z = Math.sin(a) * r * aspect;
+      base.push(new THREE.Vector3(x * Math.cos(rot) - z * Math.sin(rot), 0, x * Math.sin(rot) + z * Math.cos(rot)));
     }
     if (safe) return base;
     // subdividir cada tramo y desplazar de costado → curvas encadenadas
@@ -144,7 +177,7 @@ export class World {
       const subs = 2 + (rng() < 0.5 ? 1 : 0);
       for (let k = 1; k <= subs; k++) {
         const t = k / (subs + 1);
-        const off = (rng() - 0.5) * 2 * Math.min(70, len * 0.38);
+        const off = (rng() - 0.5) * 2 * Math.min(this._wiggle, len * 0.38);
         pts.push(new THREE.Vector3(a.x + dx * t + nx * off, 0, a.z + dz * t + nz * off));
       }
     }
