@@ -680,6 +680,7 @@ function frame(now) {
   } else if (race.state === 'menu') {
     car.update(dt, IDLE, world, true);
     menuOrbit += dt * 0.22;
+    if (window.__camAng != null) { const f = car.forward; menuOrbit = Math.atan2(f.z, f.x) + window.__camAng; } // pruebas
     const r = 7.5;
     camera.position.set(car.pos.x + Math.cos(menuOrbit) * r, car.pos.y + 1.9, car.pos.z + Math.sin(menuOrbit) * r);
     camera.up.set(0, 1, 0);

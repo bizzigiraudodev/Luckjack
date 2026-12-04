@@ -87,3 +87,8 @@ export function inkedInstanced(geo, color, count, thickness = 0.06, opts = {}) {
   line.instanceMatrix = mesh.instanceMatrix; // misma matriz compartida
   return [mesh, line];
 }
+
+/** Material cel-shaded con textura (libreas pintadas). */
+export function toonTextured(map, opts = {}) {
+  return new THREE.MeshToonMaterial({ color: 0xffffff, map, gradientMap: gradient3, side: opts.side ?? THREE.FrontSide });
+}
