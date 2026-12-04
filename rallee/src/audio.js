@@ -54,8 +54,9 @@ export class CarAudio {
     this.osc1.frequency.setTargetAtTime(f, t, 0.03);
     this.osc2.frequency.setTargetAtTime(f * 1.01, t, 0.03);
     this.sub.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.engFilter.frequency.setTargetAtTime(500 + car.throttle * 1600 + rpm * 0.15, t, 0.05);
-    this.engGain.gain.setTargetAtTime(0.1 + car.throttle * 0.12, t, 0.05);
+    const load = Math.max(car.throttle, car.revOnly || 0);
+    this.engFilter.frequency.setTargetAtTime(500 + load * 1600 + rpm * 0.15, t, 0.05);
+    this.engGain.gain.setTargetAtTime(0.1 + load * 0.12, t, 0.05);
 
     let gravel = 0, screech = 0;
     for (const w of car.wheels) {

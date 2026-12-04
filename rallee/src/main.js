@@ -61,10 +61,10 @@ function normMix(m) {
 }
 
 // notas: si una curva se puede cortar se decide una sola vez (las piedras puestas después no cuentan)
-let notes = [], cutMap = null, noCut = [];
+let notes = [], cutMap = null, noCut = [], curvature = new Float32Array(1);
 function rebuildNotes() {
   world.setSurfaceMix(opts.mix);
-  ({ notes } = buildPacenotes(world.track, STAGE.start, STAGE.length, world, cutMap));
+  ({ notes, curvature } = buildPacenotes(world.track, STAGE.start, STAGE.length, world, cutMap));
   if (!cutMap) {
     cutMap = new Map(notes.filter((n) => n.kind === 'corner').map((n) => [n.at, n.cut]));
     world.addCutMarkers(notes.filter((n) => n.kind === 'corner' && !n.cut).map((n) => ({ index: (STAGE.start + n.apex) % M, side: n.side })));
@@ -84,42 +84,48 @@ const race = {
   splitTimes: [], nextSplit: 0,
   callIdx: 0, showIdx: 0,
   wrongWay: 0, flippedTime: 0, finishT: 0,
-  penalties: [], penTotal: 0, jumped: false, cutIdx: 0, cutT: 0, startPos: new THREE.Vector3(),
+  penalties: [], penTotal: 0, cutIdx: 0,
 };
 
 // ------------------------------------------------------------ penalizaciones
-const PEN = { reset: ['Recolocación', 5], jump: ['Salida anticipada', 10], cut: ['Corte de curva', 5] };
-function penalize(kind) {
-  const [why, secs] = PEN[kind];
+const fmtS = (x) => x.toFixed(1).replace('.', ',');
+function penalize(kind, why, secs, detail = '') {
   race.penalties.push({ kind, why, secs, at: race.time });
   race.penTotal += secs;
   race.time += secs;
-  flash(`${why} <span class="bad">+${secs.toFixed(1).replace('.', ',')} s</span>`, 2);
-  ui.pen.textContent = `+${race.penTotal} s pen.`;
+  flash(`${why}${detail} <span class="bad">+${fmtS(secs)} s</span>`, 2.2);
+  ui.pen.textContent = `+${fmtS(race.penTotal)} s pen.`;
 }
-/** Durante la cuenta regresiva el auto queda frenado, salvo que aceleres con las luces encendidas: eso es salida anticipada. */
-function countdownLocked() {
-  if (race.state !== 'countdown') return false;
-  if (race.jumped) return false;
-  return !(race.countdown < 3 && input.throttle > 0.3);
-}
-function checkJumpStart() {
-  if (race.state === 'countdown' && !race.jumped && car.pos.distanceTo(race.startPos) > 0.6) {
-    race.jumped = true;
-    penalize('jump');
-  }
-}
-/** Corte en curva de "no cortar": centro del auto fuera de la calzada del lado de adentro. */
+
+/**
+ * Corte de curva en una "no cortar": se estima el tiempo ganado y se penaliza en proporción.
+ * Ir por adentro de una curva de radio R a e metros más adentro acorta el recorrido en e/R
+ * por cada metro de camino: ganancia ≈ ∫ e·κ·dt (κ = curvatura del tramo en ese punto).
+ * Solo cuenta lo que pasa del margen permitido (calzada + 0,8 m para el centro del auto).
+ */
+const CUT_MARGIN = 0.8, CUT_FACTOR = 1.5, CUT_MIN = 0.05;
 const _rel = new THREE.Vector3();
+function settleCut(c) {
+  if (c.settled) return;
+  c.settled = true;
+  const gain = c.gain || 0;
+  if (gain < CUT_MIN) { if (gain > 0.005) flash('Corte leve · <span class="good">sin penalización</span>', 1.4); return; }
+  const secs = Math.max(0.1, Math.ceil(gain * CUT_FACTOR * 10) / 10);
+  penalize('cut', 'Corte de curva', secs, ` · ganaste ${fmtS(gain)} s`);
+  race.penalties[race.penalties.length - 1].gain = gain;
+}
 function checkCut(dt, idx, j) {
-  while (race.cutIdx < noCut.length && noCut[race.cutIdx].end + 8 < j) { race.cutIdx++; race.cutT = 0; }
+  while (race.cutIdx < noCut.length && noCut[race.cutIdx].end + 8 < j) settleCut(noCut[race.cutIdx++]);
   const c = noCut[race.cutIdx];
-  if (!c || j < c.at - 4 || c.penalized) return;
+  if (!c || j < c.at - 4) return;
   const p = world.track.points[idx], t = world.track.tangents[idx];
   _rel.copy(car.pos).sub(p);
   const lat = _rel.x * t.z - _rel.z * t.x; // + = izquierda
-  if (Math.sign(lat) === c.side && Math.abs(lat) > world.halfW + 0.8) race.cutT += dt; else race.cutT = Math.max(0, race.cutT - dt * 0.5);
-  if (race.cutT > 0.25) { c.penalized = true; race.cutT = 0; penalize('cut'); }
+  const e = Math.abs(lat) - (world.halfW + CUT_MARGIN);
+  if (Math.sign(lat) !== c.side || e <= 0 || car.speed < 1) return;
+  const along = Math.max(0, car.vel.x * t.x + car.vel.z * t.z);
+  const k = Math.abs(curvature[Math.max(0, Math.min(curvature.length - 1, j))]);
+  c.gain = (c.gain || 0) + Math.min(e, 25) * k * (along / car.speed) * dt;
 }
 
 function stageDist(idx) {
@@ -138,7 +144,7 @@ function placeCarAt(idx, back = 0) {
 function resetToTrack() {
   const n = world.nearestTrackIndex(car.pos.x, car.pos.z, race.trackIdx, 200);
   placeCarAt(n.index);
-  penalize('reset');
+  penalize('reset', 'Recolocación', 5);
 }
 
 function applyOpts() {
@@ -155,9 +161,8 @@ function startStage() {
   applyOpts();
   placeCarAt(STAGE.start, 12);
   car.gear = 1;
-  Object.assign(race, { state: 'countdown', countdown: 4, time: 0, progress: -12, splitTimes: [], nextSplit: 0, callIdx: 0, showIdx: 0, wrongWay: 0, flippedTime: 0, penalties: [], penTotal: 0, jumped: false, cutIdx: 0, cutT: 0 });
-  race.startPos.copy(car.pos);
-  for (const n of noCut) n.penalized = false;
+  Object.assign(race, { state: 'countdown', countdown: 4, time: 0, progress: -12, splitTimes: [], nextSplit: 0, callIdx: 0, showIdx: 0, wrongWay: 0, flippedTime: 0, penalties: [], penTotal: 0, cutIdx: 0 });
+  for (const n of noCut) { n.gain = 0; n.settled = false; }
   ui.pen.textContent = '';
   for (const id of ['menu', 'pause', 'results']) $(id).classList.add('hidden');
   ui.hud.classList.remove('hidden-hud');
@@ -475,7 +480,6 @@ function updateCamera(dt) {
 function updateRace(dt) {
   if (race.state === 'countdown') {
     race.countdown -= dt;
-    checkJumpStart();
     const lit = Math.max(0, Math.min(3, Math.ceil(4 - race.countdown) - 1));
     const go = race.countdown <= 0;
     ui.cd.innerHTML = [0, 1, 2].map((i) => `<div class="lamp ${go ? 'green' : i < lit ? 'red' : ''}"></div>`).join('');
@@ -533,6 +537,7 @@ function updateRace(dt) {
 }
 
 function finishStage() {
+  while (race.cutIdx < noCut.length) settleCut(noCut[race.cutIdx++]);
   race.state = 'finished';
   race.finishT = 0;
   race.final = race.time;
@@ -562,9 +567,9 @@ function showResults() {
   const pens = race.penalties;
   if (pens.length) {
     const by = {};
-    for (const p of pens) { by[p.why] = by[p.why] || { n: 0, s: 0 }; by[p.why].n++; by[p.why].s += p.secs; }
-    $('res-pen').innerHTML = `<div class="ev-label">Penalizaciones · +${race.penTotal} s</div>` +
-      Object.entries(by).map(([why, v]) => `<div class="pen-row"><span>${why}${v.n > 1 ? ` ×${v.n}` : ''}</span><span class="bad">+${v.s} s</span></div>`).join('');
+    for (const p of pens) { by[p.why] = by[p.why] || { n: 0, s: 0, g: 0 }; by[p.why].n++; by[p.why].s += p.secs; by[p.why].g += p.gain || 0; }
+    $('res-pen').innerHTML = `<div class="ev-label">Penalizaciones · +${fmtS(race.penTotal)} s</div>` +
+      Object.entries(by).map(([why, v]) => `<div class="pen-row"><span>${why}${v.n > 1 ? ` ×${v.n}` : ''}${v.g ? ` <small>(ganaste ${fmtS(v.g)} s)</small>` : ''}</span><span class="bad">+${fmtS(v.s)} s</span></div>`).join('');
   } else $('res-pen').innerHTML = '<div class="pen-clean">Tramo limpio: sin penalizaciones</div>';
   $('res-car').textContent = `${CAR_MODELS[opts.car].name} · ${opts.mix.gravel}% ripio · ${opts.mix.dirt}% tierra · ${opts.mix.tarmac}% asfalto`;
   $('results').classList.remove('hidden');
@@ -665,7 +670,7 @@ function frame(now) {
   input.update(dt);
 
   if (race.state === 'racing' || race.state === 'countdown') {
-    car.update(dt, input, world, countdownLocked());
+    car.update(dt, input, world, race.state === 'countdown');
     updateRace(dt);
     updateCamera(dt);
   } else if (race.state === 'finished') {
@@ -698,5 +703,6 @@ window.__rallee = {
   get tuning() { return tuning; }, get notes() { return notes; }, get noCut() { return noCut; }, opts,
   car, world, race, input, startStage, selectCar, quality, renderer, codriver, CAR_MODELS,
   setMix: (m) => { opts.mix = normMix(m); rebuildNotes(); refreshMenu(); },
-  step: (dt) => { input.update(dt); car.update(dt, input, world, countdownLocked()); updateRace(dt); },
+  updateRaceOnly: (dt, forceJ) => { if (forceJ != null) checkCut(dt, (STAGE.start + forceJ) % M, forceJ); else updateRace(dt); },
+  step: (dt) => { input.update(dt); car.update(dt, input, world, race.state === 'countdown'); updateRace(dt); },
 };

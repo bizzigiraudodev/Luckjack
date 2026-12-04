@@ -133,6 +133,8 @@ export class Car {
     }
     if (locked) { thr = 0; brk = 1; }
     this.throttle = thr; this.brake = brk; this.handbrake = locked ? 1 : input.handbrake;
+    // auto retenido (largada): el acelerador solo sube las vueltas, no mueve el auto
+    this.revOnly = locked ? clamp(input.throttle || 0, 0, 1) : 0;
 
     // caja automática
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
@@ -198,6 +200,7 @@ export class Car {
       const b = wheelRpm / 3500;
       targetRpm = (1100 + this.throttle * 3600) * (1 - b) + wheelRpm * b;
     }
+    if (this.revOnly > 0.02) targetRpm = Math.max(targetRpm, 1000 + this.revOnly * 6700); // en vacío, con corte en ~7600
     targetRpm = Math.max(900, targetRpm);
     this.rpm += (targetRpm - this.rpm) * Math.min(1, h * 30);
     let engT = this._engineTorque(this.rpm) * this.throttle * p.power;
