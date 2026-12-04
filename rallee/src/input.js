@@ -15,6 +15,9 @@ export class Input {
         if (e.code === 'KeyC') this._emit('camera');
         if (e.code === 'KeyM') this._emit('mute');
         if (e.code === 'Escape' || e.code === 'KeyP') this._emit('pause');
+        if (e.code === 'KeyE' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') this._emit('shiftUp');
+        if (e.code === 'KeyQ' || e.code === 'ControlLeft' || e.code === 'ControlRight') this._emit('shiftDown');
+        if (e.code === 'KeyN') this._emit('repeatNote');
       }
       this.keys.add(e.code);
     });
@@ -85,6 +88,8 @@ export class Input {
       if (pressed(3)) this._emit('reset');
       if (pressed(2)) this._emit('camera');
       if (pressed(9)) this._emit('pause');
+      if (pressed(5)) this._emit('shiftUp');
+      if (pressed(4)) this._emit('shiftDown');
       this._padPrev = gp.buttons.map((b) => b.pressed);
       break;
     }

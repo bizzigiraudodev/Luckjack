@@ -58,6 +58,7 @@ export class Car {
     this.wheels = [mk(0.82, 1.27, true), mk(-0.82, 1.27, true), mk(0.82, -1.2, false), mk(-0.82, -1.2, false)];
 
     this.steer = 0;
+    this.manual = false;
     this.gear = 1;
     this.rpm = 900;
     this.shiftTimer = 0;
@@ -90,6 +91,7 @@ export class Car {
 
   // ------------------------------------------------------------ física
   update(dt, input, world, locked = false) {
+    if (!(dt > 0)) return;
     const p = this.p;
     _fwd.set(0, 0, 1).applyQuaternion(this.q);
     this.speed = this.vel.length();
@@ -101,11 +103,11 @@ export class Car {
 
     // marcha atrás: mantener freno parado
     let thr = locked ? 0 : input.throttle, brk = locked ? 0 : input.brake;
-    if (this.gear > 0 && brk > 0.5 && thr < 0.1 && this.fwdSpeed < 0.8) {
+    if (!this.manual && this.gear > 0 && brk > 0.5 && thr < 0.1 && this.fwdSpeed < 0.8) {
       this.reverseHold += dt;
       if (this.reverseHold > 0.25) this.gear = -1;
     } else this.reverseHold = 0;
-    if (this.gear === -1) {
+    if (this.gear === -1 && !this.manual) {
       if (thr > 0.1 && this.fwdSpeed > -0.8) this.gear = 1;
       [thr, brk] = [brk, thr];
     }
@@ -114,7 +116,7 @@ export class Car {
 
     // caja automática
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-    if (this.gear > 0 && this.shiftTimer === 0) {
+    if (!this.manual && this.gear > 0 && this.shiftTimer === 0) {
       // decide por la velocidad real (no por el patinamiento) para no "cazar" cambios
       const toRpm = (g) => (Math.abs(this.fwdSpeed) / p.wheelRadius) * p.gears[g - 1] * p.finalDrive * 60 / (2 * Math.PI);
       const cur = toRpm(this.gear);
@@ -128,6 +130,24 @@ export class Car {
     this.impact = 0;
     for (let i = 0; i < steps; i++) this._substep(h, world);
     this._treeCollisions(world);
+  }
+
+  /** Caja manual: subir / bajar. Devuelve false si el cambio no entra. */
+  shiftUp() {
+    if (this.shiftTimer > 0) return false;
+    if (this.gear === -1) { if (this.fwdSpeed > 1.5) return false; this.gear = 1; return true; }
+    if (this.gear >= this.p.gears.length) return false;
+    this.gear++; this.shiftTimer = 0.16; return true;
+  }
+  shiftDown() {
+    if (this.shiftTimer > 0) return false;
+    if (this.gear === 1) { if (this.fwdSpeed > 1.5) return false; this.gear = -1; return true; }
+    if (this.gear === -1) return false;
+    // no dejar pasarse de vueltas al reducir
+    const p = this.p;
+    const rpm = (Math.abs(this.fwdSpeed) / p.wheelRadius) * p.gears[this.gear - 2] * p.finalDrive * 60 / (2 * Math.PI);
+    if (rpm > 8000) return false;
+    this.gear--; this.shiftTimer = 0.12; return true;
   }
 
   _ratio() {

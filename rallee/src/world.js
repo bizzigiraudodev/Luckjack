@@ -42,6 +42,19 @@ function makeNoise(seed) {
   };
 }
 
+function minRadius(D) {
+  const n = D.length;
+  let m = Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = D[(i - 3 + n) % n], b = D[i], c = D[(i + 3) % n];
+    const h1 = Math.atan2(b.x - a.x, b.z - a.z), h2 = Math.atan2(c.x - b.x, c.z - b.z);
+    const d = Math.abs(Math.atan2(Math.sin(h2 - h1), Math.cos(h2 - h1)));
+    const seg = (Math.hypot(b.x - a.x, b.z - a.z) + Math.hypot(c.x - b.x, c.z - b.z)) / 2;
+    m = Math.min(m, seg / Math.max(d, 1e-6));
+  }
+  return m;
+}
+
 const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
 // ---------------------------------------------------------------- mundo
@@ -74,22 +87,21 @@ export class World {
 
   // -------------------------------------------------------------- tramo
   _buildTrack() {
-    const rng = this.rng;
-    const pts = [];
-    const K = 18;
-    for (let i = 0; i < K; i++) {
-      const a = (i / K) * Math.PI * 2 + (rng() - 0.5) * 0.18;
-      const r = 250 + rng() * 230 * (i % 3 === 0 ? 0.55 : 1);
-      pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r * 0.92));
+    // tramo técnico: lazo grande + ondulaciones laterales, validado (sin cruces, radios jugables)
+    let pts = null;
+    for (let attempt = 0; attempt < 60 && !pts; attempt++) {
+      const cand = this._candidateTrack(mulberry32(this.seed * 131 + attempt * 7919));
+      if (this._validTrack(cand)) { pts = cand; this.trackAttempt = attempt; }
     }
+    if (!pts) pts = this._candidateTrack(mulberry32(this.seed), true);
     const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
     const len = curve.getLength();
     const M = Math.round(len / 1.0);
     const P = curve.getSpacedPoints(M).slice(0, M);
     // altura de la ruta: terreno suavizado a lo largo del recorrido
     let hs = P.map((p) => this.baseHeight(p.x, p.z));
-    for (let pass = 0; pass < 4; pass++) {
-      const W = 30, out = new Float32Array(M);
+    for (let pass = 0; pass < 3; pass++) {
+      const W = 12, out = new Float32Array(M);
       for (let i = 0; i < M; i++) {
         let s = 0;
         for (let k = -W; k <= W; k++) s += hs[(i + k + M) % M];
@@ -111,6 +123,77 @@ export class World {
       for (const [a, b, s] of segs) if (t >= a && t < b) surf[i] = s;
     }
     this.track = { points: P, tangents, surf, length: len, count: M };
+  }
+
+  _candidateTrack(rng, safe = false) {
+    const K = 15, base = [];
+    for (let i = 0; i < K; i++) {
+      const a = (i / K) * Math.PI * 2 + (rng() - 0.5) * 0.2;
+      const r = 300 + rng() * 190 * (i % 4 === 0 ? 0.6 : 1);
+      base.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r * 0.9));
+    }
+    if (safe) return base;
+    // subdividir cada tramo y desplazar de costado → curvas encadenadas
+    const pts = [];
+    for (let i = 0; i < K; i++) {
+      const a = base[i], b = base[(i + 1) % K];
+      const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+      const nx = -dz / len, nz = dx / len;
+      pts.push(a);
+      const subs = 2 + (rng() < 0.5 ? 1 : 0);
+      for (let k = 1; k <= subs; k++) {
+        const t = k / (subs + 1);
+        const off = (rng() - 0.5) * 2 * Math.min(70, len * 0.38);
+        pts.push(new THREE.Vector3(a.x + dx * t + nx * off, 0, a.z + dz * t + nz * off));
+      }
+    }
+    // suavizar el trazado denso hasta que no queden quiebres imposibles
+    const c0 = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
+    const n = Math.round(c0.getLength() / 3);
+    let D = c0.getSpacedPoints(n).slice(0, n);
+    for (let pass = 0; pass < 40; pass++) {
+      const W = 4, out = D.map((_, i) => {
+        let x = 0, z = 0;
+        for (let k = -W; k <= W; k++) { const q = D[(i + k + n) % n]; x += q.x; z += q.z; }
+        return new THREE.Vector3(x / (2 * W + 1), 0, z / (2 * W + 1));
+      });
+      D = out;
+      if (pass >= 6 && minRadius(D) >= 13) break;
+    }
+    return D.filter((_, i) => i % 2 === 0);
+  }
+
+  _validTrack(pts) {
+    const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
+    const len = curve.getLength();
+    const n = Math.round(len / 4);
+    const P = curve.getSpacedPoints(n).slice(0, n);
+    // dentro del mapa
+    for (const p of P) if (Math.abs(p.x) > 540 || Math.abs(p.z) > 540) return false;
+    // radios mínimos (ventana de ~12 m)
+    let tight = 0;
+    for (let i = 0; i < n; i++) {
+      const a = P[(i - 2 + n) % n], b = P[i], c = P[(i + 2) % n];
+      const h1 = Math.atan2(b.x - a.x, b.z - a.z), h2 = Math.atan2(c.x - b.x, c.z - b.z);
+      const d = Math.abs(Math.atan2(Math.sin(h2 - h1), Math.cos(h2 - h1)));
+      const R = 8 / Math.max(d, 1e-6);
+      if (R < 12) return false;
+      if (R < 22) tight++;
+    }
+    if (tight > 40) return false; // a lo sumo unas pocas horquillas
+    // sin acercarse a otra parte del propio tramo
+    const grid = new Map(), cs = 40;
+    P.forEach((p, i) => { const k = `${Math.floor(p.x / cs)},${Math.floor(p.z / cs)}`; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); });
+    for (let i = 0; i < n; i++) {
+      const p = P[i], cx = Math.floor(p.x / cs), cz = Math.floor(p.z / cs);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        for (const j of grid.get(`${cx + dx},${cz + dz}`) || []) {
+          const di = Math.min(Math.abs(i - j), n - Math.abs(i - j));
+          if (di > 20 && Math.hypot(P[j].x - p.x, P[j].z - p.z) < 36) return false;
+        }
+      }
+    }
+    return len > 2600 && len < 4200;
   }
 
   // -------------------------------------------------------------- terreno
@@ -355,29 +438,32 @@ export class World {
     fan.count = fanL.count = n; this.scene.add(fan, fanL);
     this.fans = fan;
 
-    // arco de largada
-    this._buildStartArch();
+    // tramo de punta a punta: largada y meta separadas sobre el circuito
+    const M2 = this.track.count;
+    this.stage = { start: 0, finish: M2 - 70, length: M2 - 70, name: 'Sierra Alta' };
+    this._buildStartArch(this.stage.start, 'LARGADA', '#ffd23f', 0xff4b3e);
+    this._buildStartArch(this.stage.finish, 'META', '#ffffff', 0x2f6bff);
   }
 
-  _buildStartArch() {
+  _buildStartArch(idx = 0, text = 'RALLEE', bg = '#ffd23f', pillar = 0xff4b3e) {
     const { points, tangents } = this.track;
-    const p = points[0], t = tangents[0];
+    const p = points[idx], t = tangents[idx];
     const g = new THREE.Group();
     const w = this.halfW + 2.2;
     for (const side of [-1, 1]) {
-      const pil = inked(new THREE.BoxGeometry(0.7, 6.2, 0.7), 0xff4b3e, 0.05);
+      const pil = inked(new THREE.BoxGeometry(0.7, 6.2, 0.7), pillar, 0.05);
       pil.position.set(side * w, 3.1, 0);
       g.add(pil);
     }
     const c = document.createElement('canvas'); c.width = 1024; c.height = 160;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#ffd23f'; ctx.fillRect(0, 0, 1024, 160);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, 1024, 160);
     for (let i = 0; i < 32; i++) { ctx.fillStyle = i % 2 ? '#1b1724' : '#ffffff'; ctx.fillRect(i * 32, 0, 32, 22); ctx.fillRect(i * 32 + (i % 2 ? -32 : 32), 138, 32, 22); }
     ctx.fillStyle = '#1b1724'; ctx.font = 'italic 900 96px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('RALLEE', 512, 82);
+    ctx.fillText(text, 512, 82);
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
     const banner = new THREE.Mesh(new THREE.BoxGeometry(w * 2 + 0.7, 1.4, 0.3), [
-      toon(0xffd23f), toon(0xffd23f), toon(0xffd23f), toon(0xffd23f),
+      toon(bg), toon(bg), toon(bg), toon(bg),
       new THREE.MeshToonMaterial({ map: tex }), new THREE.MeshToonMaterial({ map: tex }),
     ]);
     banner.position.y = 5.6; banner.castShadow = true;

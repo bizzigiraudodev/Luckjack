@@ -3,42 +3,49 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#4fa8ff" />
+  <meta name="theme-color" content="#0d1117" />
   <title>Rallee</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@500;600;700;800&display=swap" />
   <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
   <canvas id="game"></canvas>
 
   <!-- HUD -->
-  <div id="hud">
-    <div class="panel tl">
-      <div id="lap" class="lap">Vuelta 1</div>
-      <div id="time" class="time">--:--.---</div>
-      <div id="best" class="best">Mejor --:--.---</div>
-    </div>
-    <canvas id="minimap" class="panel tr"></canvas>
-    <div class="speedo">
-      <div class="rpm"><div id="rpmfill"></div></div>
-      <div class="row">
-        <div id="speed" class="speed">0</div>
-        <div class="unit">km/h</div>
-        <div id="gear" class="gear">1</div>
-      </div>
-      <div id="surf" class="surf" data-s="2">Asfalto</div>
-    </div>
+  <div id="hud" class="hidden-hud">
+    <section class="stage-box">
+      <div class="stage-name"><span id="stage-name">Sierra Alta</span><span class="stage-km" id="stage-km"></span></div>
+      <div id="time" class="time">0:00.000</div>
+      <div class="stage-sub"><span id="delta" class="delta"></span><span id="best" class="best"></span></div>
+    </section>
+
+    <section id="notes" class="notes" aria-live="polite"></section>
+
+    <section class="progress" aria-hidden="true">
+      <div class="track"><div id="prog-fill" class="fill"></div><div id="prog-ticks"></div><div id="prog-car" class="car"></div></div>
+      <div class="flag">⚑</div>
+    </section>
+
+    <section id="tach" class="tach"></section>
+
     <div id="countdown"></div>
     <div id="msg"></div>
+    <div id="wrongway">CONTRAMANO</div>
   </div>
 
   <!-- Controles táctiles -->
   <div id="touch">
     <div class="tgroup left" id="steerpad">
-      <div id="t-left" class="tbtn big" role="button" aria-label="Izquierda">◀</div>
-      <div id="t-right" class="tbtn big" role="button" aria-label="Derecha">▶</div>
+      <div id="t-left" class="tbtn big" role="button" aria-label="Izquierda"><svg viewBox="0 0 24 24"><path d="M15 4 7 12l8 8"/></svg></div>
+      <div id="t-right" class="tbtn big" role="button" aria-label="Derecha"><svg viewBox="0 0 24 24"><path d="m9 4 8 8-8 8"/></svg></div>
     </div>
     <div class="tgroup right">
-      <div role="button" data-touch="hand" class="tbtn hand" aria-label="Freno de mano">FRENO<br>DE MANO</div>
+      <div class="shift" id="shiftpad">
+        <div id="t-down" class="tbtn sbtn" role="button" aria-label="Bajar cambio">−</div>
+        <div id="t-up" class="tbtn sbtn" role="button" aria-label="Subir cambio">+</div>
+      </div>
+      <div role="button" data-touch="hand" class="tbtn hand" aria-label="Freno de mano">FRENO DE MANO</div>
       <div class="pedals">
         <div role="button" data-touch="brake" class="tbtn brake" aria-label="Freno">FRENO</div>
         <div role="button" data-touch="gas" class="tbtn gas" aria-label="Acelerar">GAS</div>
@@ -46,35 +53,63 @@
     </div>
     <div class="tgroup top">
       <button id="t-reset" class="tbtn small" aria-label="Volver al camino">↺</button>
-      <button id="t-cam" class="tbtn small" aria-label="Cambiar cámara">🎥</button>
+      <button id="t-cam" class="tbtn small" aria-label="Cambiar cámara">CAM</button>
       <button id="t-pause" class="tbtn small" aria-label="Pausa">❚❚</button>
     </div>
   </div>
 
   <!-- Menú -->
   <div id="menu" class="overlay">
-    <div class="card">
-      <h1>RALLEE</h1>
-      <p class="sub">Rally cartoon · tramo cerrado contra el reloj</p>
-      <button id="play" class="cta">JUGAR</button>
-      <div class="help keys">
-        <div><b>W / ↑</b> acelerar</div>
-        <div><b>S / ↓</b> frenar · marcha atrás</div>
-        <div><b>A D / ← →</b> dobla</div>
-        <div><b>Espacio</b> freno de mano</div>
-        <div><b>R</b> volver al camino · <b>C</b> cámara · <b>M</b> sonido</div>
+    <div class="sheet menu-sheet">
+      <div class="col-a">
+      <div class="logo">RALLEE</div>
+      <div class="event">
+        <div class="ev-label">Tramo</div>
+        <div class="ev-name" id="menu-stage">Sierra Alta</div>
+        <div class="ev-meta" id="menu-meta"></div>
+        <div class="ev-best" id="menu-best"></div>
       </div>
-      <div class="help touchhelp">Deslizá el dedo entre ◀ ▶ para doblar. Tirá el freno de mano para cruzar el auto en las curvas cerradas.</div>
-      <div class="rotate">📱↻ Se juega mejor con el teléfono horizontal</div>
-      <button id="soundbtn" class="ghost">🔊</button>
+      </div>
+      <div class="col-b">
+      <div class="opts">
+        <div class="opt"><span>Caja</span><div class="seg" data-opt="gearbox"><button data-v="auto">Automática</button><button data-v="manual">Manual</button></div></div>
+        <div class="opt"><span>Copiloto</span><div class="seg" data-opt="codriver"><button data-v="voice">Voz + notas</button><button data-v="visual">Solo notas</button></div></div>
+        <div class="opt"><span>Ayudas</span><div class="seg" data-opt="assist"><button data-v="simcade">Simcade</button><button data-v="sim">Simulación</button></div></div>
+      </div>
+      <button id="play" class="cta">CORRER TRAMO</button>
+      <details class="help">
+        <summary>Controles</summary>
+        <div class="keys">
+          <div><b>W / ↑</b> acelerar · <b>S / ↓</b> frenar / marcha atrás</div>
+          <div><b>A D / ← →</b> dirección · <b>Espacio</b> freno de mano</div>
+          <div><b>E / Shift</b> subir · <b>Q / Ctrl</b> bajar (manual)</div>
+          <div><b>N</b> repetir nota · <b>R</b> volver al camino · <b>C</b> cámara · <b>M</b> sonido</div>
+        </div>
+        <div class="touchhelp">Deslizá el dedo entre las flechas para doblar. En manual usá + y −.</div>
+      </details>
+      <div class="rotate">Se juega mejor con el teléfono horizontal</div>
+      </div>
+      <button id="soundbtn" class="ghost" aria-label="Sonido">🔊</button>
     </div>
   </div>
 
   <div id="pause" class="overlay hidden">
-    <div class="card">
-      <h2>PAUSA</h2>
+    <div class="sheet small">
+      <div class="title">PAUSA</div>
       <button id="resume" class="cta">SEGUIR</button>
       <button id="restart" class="ghost wide">Reiniciar tramo</button>
+      <button id="tomenu" class="ghost wide">Menú</button>
+    </div>
+  </div>
+
+  <div id="results" class="overlay hidden">
+    <div class="sheet">
+      <div class="ev-label">Tramo completado</div>
+      <div class="title" id="res-stage">Sierra Alta</div>
+      <div class="res-time" id="res-time">0:00.000</div>
+      <div class="res-badge" id="res-badge"></div>
+      <table class="splits"><thead><tr><th>Parcial</th><th>Tiempo</th><th>Récord</th><th>Dif.</th></tr></thead><tbody id="res-splits"></tbody></table>
+      <div class="res-row"><button id="again" class="cta">REPETIR</button><button id="res-menu" class="ghost">Menú</button></div>
     </div>
   </div>
 
