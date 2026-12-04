@@ -96,6 +96,10 @@ $('play').addEventListener('click', startRace);
 $('resume').addEventListener('click', () => togglePause(false));
 $('restart').addEventListener('click', startRace);
 for (const el of document.querySelectorAll('[data-touch]')) input.bindTouch(el, el.dataset.touch);
+input.bindSteerPad($('steerpad'), $('t-left'), $('t-right'));
+// iOS: sin zoom por pellizco ni doble toque, sin menú de mantener presionado
+for (const ev of ['gesturestart', 'gesturechange', 'dblclick']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || !e.target.closest?.('.card')) e.preventDefault(); }, { passive: false });
 input.bindTap($('t-reset'), 'reset');
 input.bindTap($('t-cam'), 'camera');
 input.bindTap($('t-pause'), 'pause');
@@ -306,12 +310,35 @@ addEventListener('resize', resize);
 resize();
 placeCarAt(0, 14);
 
+// ------------------------------------------------------------ calidad adaptativa
+// Mide el tiempo de cuadro y baja la calidad en teléfonos lentos.
+const quality = { level: 0, acc: 0, n: 0, wait: 2, maxRatio: renderer.getPixelRatio() };
+const QUALITY_STEPS = [
+  () => renderer.setPixelRatio(Math.max(1, quality.maxRatio * 0.75)),
+  () => { renderer.setPixelRatio(1); sun.shadow.mapSize.set(512, 512); sun.shadow.map?.dispose(); sun.shadow.map = null; },
+  () => { renderer.shadowMap.enabled = false; scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; }); },
+  () => { renderer.setPixelRatio(0.75); scene.fog.far = 600; camera.far = 1200; camera.updateProjectionMatrix(); },
+];
+function adaptQuality(rawDt) {
+  if (race.state !== 'racing' || quality.level >= QUALITY_STEPS.length) return;
+  if (quality.wait > 0) { quality.wait -= rawDt; return; }
+  quality.acc += rawDt; quality.n++;
+  if (quality.acc >= 2) {
+    const fps = quality.n / quality.acc;
+    quality.acc = 0; quality.n = 0;
+    if (fps < 45) { QUALITY_STEPS[quality.level++](); resize(); quality.wait = 1; }
+    else quality.level = QUALITY_STEPS.length; // va bien: no tocar más
+  }
+}
+
 let last = performance.now();
 let menuOrbit = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const rawDt = (now - last) / 1000;
+  const dt = Math.min(0.05, rawDt);
   last = now;
+  adaptQuality(rawDt);
   input.update(dt);
 
   if (race.state === 'racing' || race.state === 'countdown') {
@@ -339,4 +366,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // acceso para pruebas automáticas
-window.__rallee = { car, world, race, input, startRace };
+window.__rallee = { car, world, race, input, startRace, quality, renderer };

@@ -35,6 +35,28 @@ export class Input {
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  /** Zona de dirección: deslizar el dedo entre ◀ y ▶ sin levantarlo. */
+  bindSteerPad(pad, leftEl, rightEl) {
+    let id = null;
+    const apply = (e) => {
+      const r = pad.getBoundingClientRect();
+      const right = e.clientX > r.left + r.width / 2;
+      this.touch.left = right ? 0 : 1; this.touch.right = right ? 1 : 0;
+      leftEl.classList.toggle('on', !right); rightEl.classList.toggle('on', right);
+    };
+    const release = (e) => {
+      if (e.pointerId !== id) return;
+      id = null; this.touch.left = this.touch.right = 0;
+      leftEl.classList.remove('on'); rightEl.classList.remove('on');
+    };
+    pad.addEventListener('pointerdown', (e) => { e.preventDefault(); id = e.pointerId; pad.setPointerCapture?.(e.pointerId); apply(e); });
+    pad.addEventListener('pointermove', (e) => { if (e.pointerId === id) { e.preventDefault(); apply(e); } });
+    pad.addEventListener('pointerup', release);
+    pad.addEventListener('pointercancel', release);
+    pad.addEventListener('lostpointercapture', release);
+    pad.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
   bindTap(el, event) {
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); this._emit(event); });
   }

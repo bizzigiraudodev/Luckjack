@@ -33,15 +33,15 @@
 
   <!-- Controles táctiles -->
   <div id="touch">
-    <div class="tgroup left">
-      <button data-touch="left" class="tbtn big" aria-label="Izquierda">◀</button>
-      <button data-touch="right" class="tbtn big" aria-label="Derecha">▶</button>
+    <div class="tgroup left" id="steerpad">
+      <div id="t-left" class="tbtn big" role="button" aria-label="Izquierda">◀</div>
+      <div id="t-right" class="tbtn big" role="button" aria-label="Derecha">▶</div>
     </div>
     <div class="tgroup right">
-      <button data-touch="hand" class="tbtn hand" aria-label="Freno de mano">FRENO<br>DE MANO</button>
+      <div role="button" data-touch="hand" class="tbtn hand" aria-label="Freno de mano">FRENO<br>DE MANO</div>
       <div class="pedals">
-        <button data-touch="brake" class="tbtn brake" aria-label="Freno">FRENO</button>
-        <button data-touch="gas" class="tbtn gas" aria-label="Acelerar">GAS</button>
+        <div role="button" data-touch="brake" class="tbtn brake" aria-label="Freno">FRENO</div>
+        <div role="button" data-touch="gas" class="tbtn gas" aria-label="Acelerar">GAS</div>
       </div>
     </div>
     <div class="tgroup top">
@@ -64,7 +64,8 @@
         <div><b>Espacio</b> freno de mano</div>
         <div><b>R</b> volver al camino · <b>C</b> cámara · <b>M</b> sonido</div>
       </div>
-      <div class="help touchhelp">Usá los botones en pantalla. Tirá el freno de mano para cruzar el auto en las curvas cerradas.</div>
+      <div class="help touchhelp">Deslizá el dedo entre ◀ ▶ para doblar. Tirá el freno de mano para cruzar el auto en las curvas cerradas.</div>
+      <div class="rotate">📱↻ Se juega mejor con el teléfono horizontal</div>
       <button id="soundbtn" class="ghost">🔊</button>
     </div>
   </div>
