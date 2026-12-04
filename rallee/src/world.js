@@ -1,0 +1,468 @@
+// Mundo: terreno procedural, tramo de rally (spline cerrada), superficies y decorado.
+import * as THREE from 'three';
+import { toon, inked, inkedInstanced, addOutline, INK } from './toon.js';
+
+// ---------------------------------------------------------------- superficies
+export const SURF = { GRASS: 0, GRAVEL: 1, TARMAC: 2 };
+export const SURFACES = [
+  // mu: agarre pico · peakSlip/peakAngle: dónde llega al pico · slide: agarre que queda deslizando
+  { name: 'Pasto', mu: 0.72, peakSlip: 0.16, peakAngle: 0.17, slide: 0.62, fall: 0.55, roll: 140, dust: [0.52, 0.66, 0.32] },
+  { name: 'Ripio', mu: 0.9, peakSlip: 0.14, peakAngle: 0.15, slide: 0.74, fall: 0.5, roll: 70, dust: [0.86, 0.73, 0.52] },
+  { name: 'Asfalto', mu: 1.12, peakSlip: 0.1, peakAngle: 0.11, slide: 0.72, fall: 0.85, roll: 18, dust: [0.96, 0.96, 0.98] },
+];
+
+// ---------------------------------------------------------------- utilidades
+export function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeNoise(seed) {
+  const rnd = mulberry32(seed);
+  const P = 256, perm = new Uint8Array(P * 2), val = new Float32Array(P);
+  for (let i = 0; i < P; i++) { perm[i] = i; val[i] = rnd() * 2 - 1; }
+  for (let i = P - 1; i > 0; i--) { const j = (rnd() * (i + 1)) | 0; [perm[i], perm[j]] = [perm[j], perm[i]]; }
+  for (let i = 0; i < P; i++) perm[i + P] = perm[i];
+  const fade = (t) => t * t * (3 - 2 * t);
+  const v = (x, z) => val[perm[(x & 255) + perm[z & 255]]];
+  const noise = (x, z) => {
+    const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi;
+    const u = fade(xf), w = fade(zf);
+    const a = v(xi, zi), b = v(xi + 1, zi), c = v(xi, zi + 1), d = v(xi + 1, zi + 1);
+    return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w;
+  };
+  return (x, z, oct = 4) => {
+    let s = 0, amp = 1, f = 1, norm = 0;
+    for (let o = 0; o < oct; o++) { s += noise(x * f, z * f) * amp; norm += amp; amp *= 0.5; f *= 2.03; }
+    return s / norm;
+  };
+}
+
+const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+
+// ---------------------------------------------------------------- mundo
+export class World {
+  constructor(scene, seed = 11) {
+    this.scene = scene;
+    this.seed = seed;
+    this.SIZE = 1400;
+    this.N = 400;
+    this.cell = this.SIZE / this.N;
+    this.halfW = 4.6; // media calzada
+    this.rng = mulberry32(seed);
+    this.fbm = makeNoise(seed * 7 + 3);
+
+    this._buildTrack();
+    this._bakeTerrain();
+    this._buildTerrainMesh();
+    this._buildRoadMesh();
+    this._buildProps();
+    this._buildSky();
+  }
+
+  baseHeight(x, z) {
+    const f = this.fbm;
+    let h = f(x * 0.0022, z * 0.0022, 5) * 70 + f(x * 0.011 + 40, z * 0.011, 3) * 7;
+    const d = Math.max(Math.abs(x), Math.abs(z));
+    if (d > 560) h += (d - 560) * (d - 560) * 0.012; // montañas que cierran el mapa
+    return h;
+  }
+
+  // -------------------------------------------------------------- tramo
+  _buildTrack() {
+    const rng = this.rng;
+    const pts = [];
+    const K = 18;
+    for (let i = 0; i < K; i++) {
+      const a = (i / K) * Math.PI * 2 + (rng() - 0.5) * 0.18;
+      const r = 250 + rng() * 230 * (i % 3 === 0 ? 0.55 : 1);
+      pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r * 0.92));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
+    const len = curve.getLength();
+    const M = Math.round(len / 1.0);
+    const P = curve.getSpacedPoints(M).slice(0, M);
+    // altura de la ruta: terreno suavizado a lo largo del recorrido
+    let hs = P.map((p) => this.baseHeight(p.x, p.z));
+    for (let pass = 0; pass < 4; pass++) {
+      const W = 30, out = new Float32Array(M);
+      for (let i = 0; i < M; i++) {
+        let s = 0;
+        for (let k = -W; k <= W; k++) s += hs[(i + k + M) % M];
+        out[i] = s / (2 * W + 1);
+      }
+      hs = Array.from(out);
+    }
+    const tangents = [];
+    for (let i = 0; i < M; i++) {
+      P[i].y = hs[i];
+      const a = P[(i - 2 + M) % M], b = P[(i + 2) % M];
+      tangents.push(new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize());
+    }
+    // tramos de superficie alternados
+    const surf = new Uint8Array(M);
+    const segs = [[0, 0.18, SURF.TARMAC], [0.18, 0.56, SURF.GRAVEL], [0.56, 0.7, SURF.TARMAC], [0.7, 0.95, SURF.GRAVEL], [0.95, 1.01, SURF.TARMAC]];
+    for (let i = 0; i < M; i++) {
+      const t = i / M;
+      for (const [a, b, s] of segs) if (t >= a && t < b) surf[i] = s;
+    }
+    this.track = { points: P, tangents, surf, length: len, count: M };
+  }
+
+  // -------------------------------------------------------------- terreno
+  _bakeTerrain() {
+    const { N, cell, SIZE } = this;
+    const S2 = SIZE / 2, n1 = N + 1;
+    const h = new Float32Array(n1 * n1);
+    const roadD = new Float32Array(n1 * n1).fill(1e9);
+    const roadH = new Float32Array(n1 * n1);
+    const roadI = new Int32Array(n1 * n1).fill(-1);
+    const { points } = this.track;
+    const R = 26, rc = Math.ceil(R / cell);
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const cx = Math.round((p.x + S2) / cell), cz = Math.round((p.z + S2) / cell);
+      for (let dz = -rc; dz <= rc; dz++) {
+        const iz = cz + dz; if (iz < 0 || iz > N) continue;
+        for (let dx = -rc; dx <= rc; dx++) {
+          const ix = cx + dx; if (ix < 0 || ix > N) continue;
+          const wx = ix * cell - S2, wz = iz * cell - S2;
+          const d = Math.hypot(wx - p.x, wz - p.z);
+          const k = iz * n1 + ix;
+          if (d < roadD[k]) { roadD[k] = d; roadH[k] = p.y; roadI[k] = i; }
+        }
+      }
+    }
+    const surf = new Uint8Array(n1 * n1);
+    for (let iz = 0; iz <= N; iz++) {
+      for (let ix = 0; ix <= N; ix++) {
+        const k = iz * n1 + ix;
+        const wx = ix * cell - S2, wz = iz * cell - S2;
+        const base = this.baseHeight(wx, wz);
+        const d = roadD[k];
+        if (d < 1e8) {
+          const w = 1 - smooth(this.halfW + 1.5, 24, d);
+          h[k] = base + (roadH[k] - 0.05 - base) * w;
+          // banquina levemente hundida → "zanja" de rally
+          if (d > this.halfW + 1.2 && d < this.halfW + 4) h[k] -= 0.25 * Math.sin(((d - this.halfW - 1.2) / 2.8) * Math.PI);
+          surf[k] = d <= this.halfW + 0.6 ? this.track.surf[roadI[k]] : SURF.GRASS;
+        } else {
+          h[k] = base;
+        }
+      }
+    }
+    this.heights = h; this.roadDist = roadD; this.roadIdx = roadI; this.surfGrid = surf;
+  }
+
+  /** Muestra el terreno: altura, normal y superficie. Reutiliza `out`. */
+  sample(x, z, out) {
+    const { N, cell, SIZE, heights: H } = this;
+    const n1 = N + 1;
+    let fx = (x + SIZE / 2) / cell, fz = (z + SIZE / 2) / cell;
+    fx = Math.min(N - 1e-4, Math.max(0, fx)); fz = Math.min(N - 1e-4, Math.max(0, fz));
+    const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz;
+    const k = iz * n1 + ix;
+    const h00 = H[k], h10 = H[k + 1], h01 = H[k + n1], h11 = H[k + n1 + 1];
+    out.h = h00 * (1 - tx) * (1 - tz) + h10 * tx * (1 - tz) + h01 * (1 - tx) * tz + h11 * tx * tz;
+    const dhdx = ((h10 - h00) * (1 - tz) + (h11 - h01) * tz) / cell;
+    const dhdz = ((h01 - h00) * (1 - tx) + (h11 - h10) * tx) / cell;
+    const il = 1 / Math.hypot(dhdx, 1, dhdz);
+    out.nx = -dhdx * il; out.ny = il; out.nz = -dhdz * il;
+    out.surf = this.surfGrid[Math.round(fz) * n1 + Math.round(fx)];
+    return out;
+  }
+
+  heightAt(x, z) { return this.sample(x, z, this._tmp || (this._tmp = {})).h; }
+
+  _buildTerrainMesh() {
+    const { N, cell, SIZE, heights } = this;
+    const n1 = N + 1, S2 = SIZE / 2;
+    const pos = new Float32Array(n1 * n1 * 3), col = new Float32Array(n1 * n1 * 3);
+    const cGrass = new THREE.Color(0x7cc35a), cGrass2 = new THREE.Color(0x5fae4a), cDirt = new THREE.Color(0xc79a62);
+    const cRock = new THREE.Color(0x9a8f88), cSnow = new THREE.Color(0xf4f2ff), c = new THREE.Color();
+    const tmp = {};
+    for (let iz = 0; iz <= N; iz++) {
+      for (let ix = 0; ix <= N; ix++) {
+        const k = iz * n1 + ix, x = ix * cell - S2, z = iz * cell - S2, y = heights[k];
+        pos.set([x, y, z], k * 3);
+        this.sample(x, z, tmp);
+        const v = this.fbm(x * 0.03, z * 0.03, 2) * 0.5 + 0.5;
+        c.copy(cGrass).lerp(cGrass2, v);
+        if (tmp.ny < 0.82) c.lerp(cRock, smooth(0.82, 0.68, tmp.ny));
+        if (y > 95) c.lerp(cSnow, smooth(95, 120, y));
+        const d = this.roadDist[k];
+        if (d < this.halfW + 4.5) c.lerp(cDirt, 1 - smooth(this.halfW + 1, this.halfW + 4.5, d));
+        col.set([c.r, c.g, c.b], k * 3);
+      }
+    }
+    const idx = new Uint32Array(N * N * 6);
+    let p = 0;
+    for (let iz = 0; iz < N; iz++) for (let ix = 0; ix < N; ix++) {
+      const a = iz * n1 + ix, b = a + 1, d = a + n1, e = d + 1;
+      idx[p++] = a; idx[p++] = d; idx[p++] = b; idx[p++] = b; idx[p++] = d; idx[p++] = e;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, toon(0xffffff, { vertexColors: true }));
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+  }
+
+  // -------------------------------------------------------------- calzada
+  _buildRoadMesh() {
+    const { points, tangents, surf, count: M } = this.track;
+    const across = 6, hw = this.halfW;
+    const pos = [], col = [], idx = [];
+    const cTar = new THREE.Color(0x55535f), cTar2 = new THREE.Color(0x4a4854), cGrav = new THREE.Color(0xd4ae74), cGrav2 = new THREE.Color(0xc59d63);
+    const cLine = new THREE.Color(0xfaf6ea), c = new THREE.Color();
+    for (let i = 0; i <= M; i++) {
+      const ii = i % M, p = points[ii], t = tangents[ii];
+      const sx = -t.z, sz = t.x; // lateral
+      for (let j = 0; j <= across; j++) {
+        const u = j / across * 2 - 1;
+        const x = p.x + sx * u * hw, z = p.z + sz * u * hw;
+        const y = this.heightAt(x, z) + 0.06;
+        pos.push(x, y, z);
+        const s = surf[ii];
+        if (s === SURF.TARMAC) {
+          c.copy((i >> 3) & 1 ? cTar : cTar2);
+          if (Math.abs(u) > 0.88) c.copy(cLine); // líneas de borde
+          if (j === across / 2 && ((i >> 2) & 3) === 0) c.copy(cLine); // eje discontinuo
+        } else {
+          c.copy(cGrav).lerp(cGrav2, (Math.sin(i * 0.7 + j * 2.1) * 0.5 + 0.5));
+          if (Math.abs(u) > 0.8) c.lerp(new THREE.Color(0xb88a52), 0.6);
+        }
+        col.push(c.r, c.g, c.b);
+      }
+    }
+    const row = across + 1;
+    for (let i = 0; i < M; i++) for (let j = 0; j < across; j++) {
+      const a = i * row + j, b = a + 1, d = a + row, e = d + 1;
+      idx.push(a, b, d, b, e, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = toon(0xffffff, { vertexColors: true, noCache: true });
+    mat.polygonOffset = true; mat.polygonOffsetFactor = -2; mat.polygonOffsetUnits = -2;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+  }
+
+  // -------------------------------------------------------------- decorado
+  _buildProps() {
+    const rng = this.rng, S2 = this.SIZE / 2;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+
+    // árboles (pinos low-poly)
+    const TREES = 1100;
+    const crownGeo = new THREE.ConeGeometry(2.3, 6.5, 7); crownGeo.translate(0, 5.2, 0);
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.42, 2.4, 6); trunkGeo.translate(0, 1.2, 0);
+    const [crown, crownL] = inkedInstanced(crownGeo, 0x3f9a4f, TREES, 0.09);
+    const [trunk, trunkL] = inkedInstanced(trunkGeo, 0x8a5a3b, TREES, 0.07);
+    crown.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(TREES * 3), 3);
+    this.trees = []; // para colisiones
+    const tc = new THREE.Color();
+    let n = 0, guard = 0;
+    while (n < TREES && guard++ < 40000) {
+      const x = (rng() * 2 - 1) * (S2 - 60), z = (rng() * 2 - 1) * (S2 - 60);
+      const k = this._cellIndex(x, z);
+      const d = this.roadDist[k];
+      if (d < this.halfW + 7) continue;
+      const clump = this.fbm(x * 0.008 + 9, z * 0.008, 2);
+      if (clump < -0.05 && d > 40 && rng() > 0.15) continue; // bosquecitos, claros
+      const y = this.heightAt(x, z);
+      if (y > 100) continue;
+      const sc = 0.75 + rng() * 0.6;
+      q.setFromAxisAngle(up, rng() * Math.PI * 2);
+      m4.compose(p.set(x, y - 0.2, z), q, s.set(sc, sc * (0.85 + rng() * 0.4), sc));
+      crown.setMatrixAt(n, m4); trunk.setMatrixAt(n, m4);
+      tc.setHSL(0.3 + rng() * 0.07, 0.45 + rng() * 0.15, 0.36 + rng() * 0.1);
+      crown.setColorAt(n, tc);
+      this.trees.push({ x, z, r: 0.55 * sc });
+      n++;
+    }
+    for (const m of [crown, crownL, trunk, trunkL]) { m.count = n; this.scene.add(m); }
+    this._indexTrees();
+
+    // piedras
+    const ROCKS = 220;
+    const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+    const [rock, rockL] = inkedInstanced(rockGeo, 0xa39a92, ROCKS, 0.06);
+    n = 0; guard = 0;
+    while (n < ROCKS && guard++ < 5000) {
+      const x = (rng() * 2 - 1) * (S2 - 40), z = (rng() * 2 - 1) * (S2 - 40);
+      const d = this.roadDist[this._cellIndex(x, z)];
+      if (d < this.halfW + 5) continue;
+      const sc = 0.5 + rng() * 1.8;
+      q.setFromEuler(new THREE.Euler(rng() * 3, rng() * 3, rng() * 3));
+      m4.compose(p.set(x, this.heightAt(x, z) + sc * 0.2, z), q, s.set(sc * 1.3, sc * 0.8, sc));
+      rock.setMatrixAt(n++, m4);
+    }
+    rock.count = rockL.count = n; this.scene.add(rock, rockL);
+
+    // estacas de borde rojo/blanco
+    const { points, tangents, count: M } = this.track;
+    const poleGeo = new THREE.CylinderGeometry(0.09, 0.09, 1.1, 6); poleGeo.translate(0, 0.55, 0);
+    const nPoles = Math.floor(M / 24) * 2;
+    const [pole, poleL] = inkedInstanced(poleGeo, 0xffffff, nPoles, 0.04, { castShadow: false });
+    pole.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(nPoles * 3), 3);
+    n = 0;
+    for (let i = 0; i < M - 12; i += 24) for (const side of [-1, 1]) {
+      const pt = points[i], t = tangents[i];
+      const x = pt.x - t.z * side * (this.halfW + 1.6), z = pt.z + t.x * side * (this.halfW + 1.6);
+      m4.compose(p.set(x, this.heightAt(x, z), z), q.identity(), s.set(1, 1, 1));
+      pole.setMatrixAt(n, m4);
+      pole.setColorAt(n, tc.set((i / 24) % 2 ? 0xff4b3e : 0xffffff));
+      n++;
+    }
+    pole.count = poleL.count = n; this.scene.add(pole, poleL);
+
+    // público en algunas curvas
+    const FANS = 260;
+    const fanGeo = new THREE.CapsuleGeometry(0.28, 0.7, 2, 6); fanGeo.translate(0, 0.65, 0);
+    const [fan, fanL] = inkedInstanced(fanGeo, 0xffffff, FANS, 0.04, { castShadow: false });
+    fan.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(FANS * 3), 3);
+    const palette = [0xff5d5d, 0xffc93c, 0x4fb3ff, 0xffffff, 0x9b6bff, 0x3ccf91, 0xff8a3d];
+    n = 0;
+    const spots = [0.06, 0.17, 0.31, 0.44, 0.52, 0.66, 0.83, 0.93];
+    for (const sp of spots) {
+      const base = Math.floor(sp * M);
+      const side = rng() > 0.5 ? 1 : -1;
+      for (let f = 0; f < FANS / spots.length && n < FANS; f++) {
+        const i = (base + Math.floor((rng() - 0.5) * 40) + M) % M;
+        const pt = points[i], t = tangents[i];
+        const off = this.halfW + 6 + rng() * 6;
+        const x = pt.x - t.z * side * off + (rng() - 0.5), z = pt.z + t.x * side * off + (rng() - 0.5);
+        const sc = 0.85 + rng() * 0.3;
+        m4.compose(p.set(x, this.heightAt(x, z), z), q.identity(), s.set(sc, sc, sc));
+        fan.setMatrixAt(n, m4);
+        fan.setColorAt(n, tc.set(palette[(rng() * palette.length) | 0]));
+        n++;
+      }
+    }
+    fan.count = fanL.count = n; this.scene.add(fan, fanL);
+    this.fans = fan;
+
+    // arco de largada
+    this._buildStartArch();
+  }
+
+  _buildStartArch() {
+    const { points, tangents } = this.track;
+    const p = points[0], t = tangents[0];
+    const g = new THREE.Group();
+    const w = this.halfW + 2.2;
+    for (const side of [-1, 1]) {
+      const pil = inked(new THREE.BoxGeometry(0.7, 6.2, 0.7), 0xff4b3e, 0.05);
+      pil.position.set(side * w, 3.1, 0);
+      g.add(pil);
+    }
+    const c = document.createElement('canvas'); c.width = 1024; c.height = 160;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffd23f'; ctx.fillRect(0, 0, 1024, 160);
+    for (let i = 0; i < 32; i++) { ctx.fillStyle = i % 2 ? '#1b1724' : '#ffffff'; ctx.fillRect(i * 32, 0, 32, 22); ctx.fillRect(i * 32 + (i % 2 ? -32 : 32), 138, 32, 22); }
+    ctx.fillStyle = '#1b1724'; ctx.font = 'italic 900 96px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('RALLEE', 512, 82);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const banner = new THREE.Mesh(new THREE.BoxGeometry(w * 2 + 0.7, 1.4, 0.3), [
+      toon(0xffd23f), toon(0xffd23f), toon(0xffd23f), toon(0xffd23f),
+      new THREE.MeshToonMaterial({ map: tex }), new THREE.MeshToonMaterial({ map: tex }),
+    ]);
+    banner.position.y = 5.6; banner.castShadow = true;
+    addOutline(banner, 0.05);
+    g.add(banner);
+    g.position.set(p.x, this.heightAt(p.x, p.z), p.z);
+    g.rotation.y = Math.atan2(t.x, t.z);
+    this.scene.add(g);
+  }
+
+  _buildSky() {
+    // cúpula con degradé
+    const geo = new THREE.SphereGeometry(2500, 24, 12);
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      uniforms: { top: { value: new THREE.Color(0x4fa8ff) }, bottom: { value: new THREE.Color(0xcdeeff) } },
+      vertexShader: 'varying float vY; void main(){ vY = normalize(position).y; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying float vY; void main(){ float t = smoothstep(-0.05, 0.45, vY); gl_FragColor = vec4(mix(bottom, top, floor(t*5.0)/5.0), 1.); }',
+    });
+    this.sky = new THREE.Mesh(geo, mat);
+    this.sky.renderOrder = -1;
+    this.scene.add(this.sky);
+
+    // nubes de "algodón"
+    const rng = this.rng;
+    const puff = new THREE.IcosahedronGeometry(1, 1);
+    const cloudMat = toon(0xffffff, { emissive: 0x556677 });
+    for (let i = 0; i < 26; i++) {
+      const g = new THREE.Group();
+      const parts = 4 + ((rng() * 4) | 0);
+      for (let j = 0; j < parts; j++) {
+        const m = new THREE.Mesh(puff, cloudMat);
+        const r = 14 + rng() * 16;
+        m.scale.set(r, r * 0.7, r);
+        m.position.set((j - parts / 2) * 18 + rng() * 8, rng() * 8, rng() * 14);
+        g.add(m);
+      }
+      const a = rng() * Math.PI * 2, d = 500 + rng() * 900;
+      g.position.set(Math.cos(a) * d, 180 + rng() * 120, Math.sin(a) * d);
+      g.rotation.y = rng() * Math.PI;
+      this.scene.add(g);
+    }
+  }
+
+  _cellIndex(x, z) {
+    const S2 = this.SIZE / 2, n1 = this.N + 1;
+    const ix = Math.min(this.N, Math.max(0, Math.round((x + S2) / this.cell)));
+    const iz = Math.min(this.N, Math.max(0, Math.round((z + S2) / this.cell)));
+    return iz * n1 + ix;
+  }
+
+  _indexTrees() {
+    this.treeGrid = new Map();
+    for (const t of this.trees) {
+      const key = `${Math.floor(t.x / 16)},${Math.floor(t.z / 16)}`;
+      if (!this.treeGrid.has(key)) this.treeGrid.set(key, []);
+      this.treeGrid.get(key).push(t);
+    }
+  }
+
+  treesNear(x, z) {
+    const out = [];
+    const cx = Math.floor(x / 16), cz = Math.floor(z / 16);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const l = this.treeGrid.get(`${cx + dx},${cz + dz}`);
+      if (l) out.push(...l);
+    }
+    return out;
+  }
+
+  /** Índice del punto del tramo más cercano, buscando cerca de `hint`. */
+  nearestTrackIndex(x, z, hint = -1, window = 80) {
+    const { points, count: M } = this.track;
+    let best = -1, bd = Infinity;
+    if (hint < 0) {
+      for (let i = 0; i < M; i += 2) { const d = (points[i].x - x) ** 2 + (points[i].z - z) ** 2; if (d < bd) { bd = d; best = i; } }
+    } else {
+      for (let k = -window; k <= window; k++) {
+        const i = (hint + k + M) % M;
+        const d = (points[i].x - x) ** 2 + (points[i].z - z) ** 2;
+        if (d < bd) { bd = d; best = i; }
+      }
+    }
+    return { index: best, dist: Math.sqrt(bd) };
+  }
+}
+
+export { INK };

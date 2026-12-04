@@ -1,0 +1,18 @@
+{
+  "name": "rallee",
+  "version": "0.1.0",
+  "description": "Juego de rally 3D con estética cartoon y físicas simcade",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11"
+  },
+  "private": true,
+  "type": "module"
+}
